@@ -89,6 +89,28 @@ Think of it as an operations partner that remembers your account: it knows which
 4. **Review**: `image_review` checks visuals, `audit` checks compliance, `final_review` is the final gate — three levels.
 5. **Publish & review**: Scrapling StealthyFetcher anti-detection browser automation covers the publish pages of 8 creator platforms (Xiaohongshu / Douyin / Kuaishou / Bilibili / Zhihu / WeChat Channels / Weibo / WeChat MP), with storageState QR login and semi-auto by default — content is auto-filled, a human confirms before submit. After publishing, performance data flows back through a multi-level fallback chain, T+7 scheduled re-collection gathers real results, and topic-scoring weights are calibrated from the data, closing the loop back to step 1.
 
+## 🎬 AI video & voiceover editing: one sentence in, a finished video out
+
+Video is the heaviest creation pipeline in PulseStudio. Give it one topic, and the main agent orchestrates the whole production chain — script, storyboard, visuals, narration, subtitles, compositing — with live progress at every step:
+
+```mermaid
+flowchart LR
+    A["You give a topic"] --> B["LLM writes the voiceover script<br/>hook + shots + timing + camera"]
+    B --> C{"Confirmation gate"}
+    C -- Draft pushed to the work panel<br/>edit copy/visuals/duration per shot --> D["Per-shot AI images"]
+    D --> E["TTS narration<br/>edge-tts online / piper offline fallback"]
+    E --> F["ffmpeg compositing<br/>9:16 vertical / 16:9 landscape<br/>ken-burns motion"]
+    F --> G["Overlay enhancement<br/>word-level dynamic subtitles · icons · card animations"]
+    G --> H["Final cut archived to My Workspace<br/>ready to preview"]
+```
+
+Four design choices worth knowing (all from the code, not marketing copy):
+
+- **See the storyboard before spending money**: the first call only produces an editable shot draft (hook, per-shot image prompts, durations, camera moves) and pushes it live to the work panel. You can edit copy, visuals and durations per shot, add or remove shots — paid image-gen and TTS only run after your confirmation.
+- **Missing parts never break the film**: no image API key? Solid-color placeholders still produce a video. edge-tts unreachable? It automatically falls back to piper for fully local offline narration. Overlay enhancement failing? You get the original cut back. No single missing dependency can sink the chain.
+- **Word-level subtitles without whisper**: the overlay builds a word-level timeline straight from the script text (jieba tokenization + per-shot scaling), eliminating mishearings of synthetic audio — in real runs, "90% of people" was once transcribed as "ninety lifetimes of people"; that is now fixed at the source.
+- **Two complementary video routes**: voiceover editing (per-shot images + narration + compositing, cost-controllable) and text2video / image2video (single-clip generation via Wanxiang / Kling / Volcano Ark) by need; existing videos can be transcribed at any time to extract the voiceover script and subtitles.
+
 ## 🧰 What's already built
 
 | Capability | Implemented features |
