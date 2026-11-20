@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.engine.reactor.prompt import (
     _REQUIRED_MAX_CHARS,
+    _render_required_params,
     build_skill_catalog,
     build_skill_catalog_section,
     build_skill_doc,
@@ -143,19 +144,32 @@ def test_l0_examples_stay_within_filtered_pool():
 
 
 def test_required_line_truncated_to_max_chars():
-    """必填行截断：常驻技能的超长必填说明不超过 _REQUIRED_MAX_CHARS。"""
+    """必填行截断：常驻技能的超长必填说明不超过 _REQUIRED_MAX_CHARS。
+
+    单个字段的描述会先被 _DESC_MAX_CHARS=80 截断，整行撑不到 160；这里用
+    两个必填字段让拼接结果必然超长，确保覆盖 _render_required_params 的
+    `line[:max_chars]` 切片路径。
+    """
     long_desc = "超长" * 120
     schema_cls = type(
         "S",
         (BaseModel,),
-        {"__annotations__": {"q": str}, "q": Field(description=long_desc)},
+        {
+            "__annotations__": {"q": str, "w": str},
+            "q": Field(description=long_desc),
+            "w": Field(description=long_desc),
+        },
     )
     catalog = build_skill_catalog(
         [_FakeSkill("x", "d", schema=schema_cls)], core_skill_names=["x"]
     )
     required_lines = [ln for ln in catalog.splitlines() if ln.strip().startswith("必填: ")]
     assert len(required_lines) == 1
-    assert len(required_lines[0].strip()[len("必填: ") :]) <= _REQUIRED_MAX_CHARS
+    content = required_lines[0].strip()[len("必填: ") :]
+    # 先证明未截断长度确实超过上限（否则本用例没有覆盖切片路径）
+    untruncated = _render_required_params(schema_cls, max_chars=10**9)
+    assert len(untruncated) > _REQUIRED_MAX_CHARS
+    assert len(content) <= _REQUIRED_MAX_CHARS
 
 
 def test_find_skills_is_not_a_skill_entry():
