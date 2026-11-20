@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 logger = logging.getLogger(__name__)
@@ -29,6 +29,8 @@ class DispatchContext:
     run_context: dict[str, Any]
     workflow_id: str
     turn_id: str | None
+    skill_pool: list[Any] = field(default_factory=list)
+    user_id: str = ""
 
 
 class DispatchHook(Protocol):
@@ -84,6 +86,26 @@ class SkillCallUnwrapHook:
             args["_workflow_id"] = ctx.workflow_id or ""
         if not args.get("_turn_id"):
             args["_turn_id"] = ctx.turn_id or ""
+        return name, args
+
+
+class FindSkillsContextHook:
+    """为 find_skills / skill_call 注入技能池与用户上下文。
+
+    find_skills 需要「当前会话技能池」做池内优先检索，skill_call 需要
+    _user_id 才能解析用户级技能。两者都属于执行前上下文准备，放 pre_execute。
+    """
+
+    async def pre_clarify(self, name, args, ctx):
+        return name, args
+
+    async def pre_execute(self, name, args, ctx):
+        if name not in ("find_skills", "skill_call"):
+            return name, args
+        if not args.get("_skill_pool"):
+            args["_skill_pool"] = ctx.skill_pool
+        if not args.get("_user_id"):
+            args["_user_id"] = ctx.user_id or ctx.run_context.get("user_id", "")
         return name, args
 
 

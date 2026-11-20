@@ -24,7 +24,11 @@ from pathlib import Path
 from typing import Any
 
 from app.core.context_vars import current_workspace_root
-from app.engine.protocol.dispatch_hooks import DispatchContext, SkillCallUnwrapHook
+from app.engine.protocol.dispatch_hooks import (
+    DispatchContext,
+    FindSkillsContextHook,
+    SkillCallUnwrapHook,
+)
 from app.engine.protocol.events import EndedReason
 from app.engine.protocol.transport import InProcessTransport
 from app.engine.reactor.primitives import PRIMITIVES_BY_NAME, Primitive
@@ -104,6 +108,7 @@ class ReactorSession:
         # 二期注入口：协议级钩子内置；业务钩子由工厂/路由注入（内核不认识业务工具名）
         self._dispatch_hooks = [
             SkillCallUnwrapHook(),
+            FindSkillsContextHook(),
             *(dispatch_hooks or []),
         ]
         self.allowed_permissions = allowed_permissions or set()
@@ -2339,6 +2344,8 @@ class ReactorSession:
             run_context=getattr(self, "_run_context", {}) or {},
             workflow_id=self.workflow_id or "",
             turn_id=self.turn_id,
+            skill_pool=list(self._skills),
+            user_id=str((getattr(self, "_run_context", {}) or {}).get("user_id") or ""),
         )
 
         if name == "skill_call":

@@ -518,6 +518,160 @@ class SkillCallPrimitive(Primitive):
         return result
 
 
+_FIND_SKILLS_DESC_MAX = 400
+_FIND_SKILLS_OUTPUT_MAX = 3000
+_FIND_SKILLS_GLOBAL_TOP_K = 3
+
+
+class FindSkillsPrimitive(Primitive):
+    """按需检索技能（渐进式披露的 L2 发现工具）。
+
+    目录（L0/L1）只列名字与截断描述；LLM 不确定该用哪个技能时调本工具，
+    拿到完整描述、usage_hint 和必填参数后再用 skill_call 执行。
+    检索顺序：当前会话技能池优先，不足时兜底全局注册表（最多补 3 条），
+    每条结果标 source=pool/global，池内同名优先。只读，不执行任何技能。
+    """
+
+    name = "find_skills"
+    description = (
+        "按关键词检索可用技能（只读，不执行）。先搜当前会话技能池（source=pool），"
+        "不足时兜底检索全部已注册技能（source=global，最多补 3 条）。"
+        "返回技能名、类别、来源、完整描述、用法提示和必填参数。"
+        "不确定该用哪个技能时先调它；不传 query 时返回各类别技能数量。"
+        "确定目标后用 skill_call 调用。"
+    )
+    required_permissions = []
+
+    async def execute(self, **kwargs: Any) -> dict[str, Any]:
+        from app.tools.skill_router import search_skills
+
+        query = str(kwargs.get("query") or "").strip()
+        category = str(kwargs.get("category") or "").strip()
+        try:
+            top_k = int(kwargs.get("top_k") or 8)
+        except (TypeError, ValueError):
+            top_k = 8
+        top_k = max(1, min(15, top_k))
+        pool = list(kwargs.get("_skill_pool") or [])
+        user_id = str(kwargs.get("_user_id") or "")
+
+        if not query and not category:
+            return self._category_digest(pool)
+
+        matched: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for hit in search_skills(pool, query, category, top_k):
+            entry = self._entry(hit, "pool", seen)
+            if entry is not None:
+                matched.append(entry)
+
+        # 池内优先：池里出现过的名字（即便本次未命中）不再以 global 身份补位。
+        seen.update(str(getattr(s, "name", "") or "") for s in pool)
+
+        if len(matched) < top_k:
+            from app.core.skill_registry import SkillRegistry
+
+            global_skills: list[Any] = []
+            for cls in SkillRegistry.instance().iter_skill_classes(user_id):
+                try:
+                    instance = cls()
+                except Exception:
+                    logger.debug("[find_skills] instantiate global skill failed: %r", cls)
+                    continue
+                gname = str(getattr(instance, "name", "") or "")
+                if gname and gname not in seen:
+                    global_skills.append(instance)
+            for hit in search_skills(global_skills, query, category, _FIND_SKILLS_GLOBAL_TOP_K):
+                entry = self._entry(hit, "global", seen)
+                if entry is not None:
+                    matched.append(entry)
+
+        # 总输出上限：从末尾丢弃条目，保留高分结果。
+        kept: list[dict[str, Any]] = []
+        used = 0
+        for entry in matched:
+            size = len(json.dumps(entry, ensure_ascii=False))
+            if kept and used + size > _FIND_SKILLS_OUTPUT_MAX:
+                break
+            kept.append(entry)
+            used += size
+        matched = kept
+
+        if not matched:
+            return {
+                "ok": True,
+                "query": query,
+                "matched": [],
+                "total_matched": 0,
+                "hint": (
+                    "未命中，可换关键词或用 "
+                    "category=create/analyze/operate/audit/dev/platform 过滤后重试。"
+                ),
+            }
+
+        return {
+            "ok": True,
+            "query": query,
+            "matched": matched,
+            "total_matched": len(matched),
+            "hint": (
+                "source=pool 为当前会话技能池，source=global 为全局兜底（最多 3 条）。"
+                "确定目标后用 skill_call 调用。"
+            ),
+        }
+
+    @staticmethod
+    def _entry(hit: dict[str, Any], source: str, seen: set[str]) -> dict[str, Any] | None:
+        skill = hit.get("skill")
+        name = str(hit.get("name") or getattr(skill, "name", "") or "")
+        if not name or name in seen:
+            return None
+        seen.add(name)
+
+        description = str(getattr(skill, "description", "") or "").strip()
+        if len(description) > _FIND_SKILLS_DESC_MAX:
+            description = description[: _FIND_SKILLS_DESC_MAX - 1] + "…"
+
+        cat = hit.get("category")
+        category = str(getattr(cat, "value", cat) or "")
+
+        entry: dict[str, Any] = {
+            "name": name,
+            "category": category,
+            "source": source,
+            "description": description,
+            "required_params": [
+                p
+                for p in _schema_param_spec(getattr(skill, "input_schema", None))
+                if p.get("required")
+            ],
+            "score": hit.get("score", 0),
+        }
+        hint = (getattr(skill, "usage_hint", "") or "").strip()
+        if hint:
+            entry["usage_hint"] = hint
+        return entry
+
+    @staticmethod
+    def _category_digest(pool: list[Any]) -> dict[str, Any]:
+        from app.tools.skill_router import SkillCategory, infer_category
+
+        counts = {cat.value: 0 for cat in SkillCategory}
+        for skill in pool:
+            cat = infer_category(skill)
+            key = getattr(cat, "value", "")
+            if key in counts:
+                counts[key] += 1
+        return {
+            "ok": True,
+            "categories": counts,
+            "hint": (
+                "未提供 query：以上是当前会话技能池的分类数量。"
+                "用 query 检索具体技能，或用 category 过滤。"
+            ),
+        }
+
+
 class AskUserQuestionPrimitive(Primitive):
     """LLM 主动向用户提问——澄清决策权的主体（Layer 1）。
 
@@ -705,6 +859,7 @@ ALL_PRIMITIVES: list[Primitive] = [
     ViralScorePrimitive(),
     ContentCheckPrimitive(),
     SkillCallPrimitive(),
+    FindSkillsPrimitive(),
     AskUserQuestionPrimitive(),
     WorkEditPrimitive(),
 ]

@@ -20,12 +20,12 @@ class TestPrimitiveRegistry:
     def test_all_primitives_count(self):
         from app.engine.reactor.primitives import ALL_PRIMITIVES
 
-        assert len(ALL_PRIMITIVES) == 12
+        assert len(ALL_PRIMITIVES) == 13
 
     def test_primitives_by_name_count(self):
         from app.engine.reactor.primitives import PRIMITIVES_BY_NAME
 
-        assert len(PRIMITIVES_BY_NAME) == 12
+        assert len(PRIMITIVES_BY_NAME) == 13
 
     def test_all_have_name_and_description(self):
         from app.engine.reactor.primitives import ALL_PRIMITIVES
@@ -51,7 +51,8 @@ class TestPrimitiveRegistry:
         from app.engine.reactor.primitives import PRIMITIVES_BY_NAME
 
         # 2026-10 loop 优化：图片三件套与 xhs_search 收编进技能体系（skill_call），
-        # 新增 ask_user_question（三层澄清）与 skill_call（技能桥）
+        # 新增 ask_user_question（三层澄清）与 skill_call（技能桥）；
+        # 2026-11 渐进式披露：新增 find_skills（按需检索技能，工具非技能）
         expected = {
             "file_read",
             "file_write",
@@ -65,6 +66,7 @@ class TestPrimitiveRegistry:
             "ask_user_question",
             "skill_call",
             "work_edit",
+            "find_skills",
         }
         assert set(PRIMITIVES_BY_NAME.keys()) == expected
 
