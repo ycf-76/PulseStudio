@@ -293,7 +293,7 @@ class SkillRegistry:
         merged: dict[str, type[Skill]] = {}
         for skills_map in self._skills.values():
             for name, cls in skills_map.items():
-                merged[name] = cls
+                merged.setdefault(name, cls)
         if user_id:
             for skills_map in self._user_skills.get(user_id, {}).values():
                 for name, cls in skills_map.items():

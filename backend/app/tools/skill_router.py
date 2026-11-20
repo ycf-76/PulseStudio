@@ -497,7 +497,7 @@ def search_skills(
     """确定性检索：名称精确 > 触发词 > 描述包含 > 名称 token / 中文二字组重合。"""
     q = (query or "").strip().lower()
     q_tokens = _name_tokens(q)
-    cat_filter = category
+    cat_filter = category if category else None
     if isinstance(cat_filter, str) and cat_filter:
         try:
             cat_filter = SkillCategory(cat_filter)

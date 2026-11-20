@@ -217,3 +217,39 @@ def test_iter_skill_classes_user_overrides_system():
     assert mine is User
     others = [c for c in reg.iter_skill_classes("u2") if c.name == "dup"][0]
     assert others is Sys
+
+
+def test_iter_skill_classes_keeps_first_system_duplicate():
+    from app.core.skill_base import Skill
+    from app.core.skill_registry import SkillRegistry
+
+    class First(Skill):
+        node_type = "first"
+        name = "same_name"
+
+        async def execute(self, inputs):
+            return {}
+
+    class Second(Skill):
+        node_type = "second"
+        name = "same_name"
+
+        async def execute(self, inputs):
+            return {}
+
+    class UserOverride(Skill):
+        node_type = "second"
+        name = "same_name"
+        owner_user_id = "u1"
+
+        async def execute(self, inputs):
+            return {}
+
+    reg = SkillRegistry()
+    reg.register(First)
+    reg.register(Second)
+    reg.register(UserOverride)
+
+    assert [c for c in reg.iter_skill_classes() if c.name == "same_name"] == [First]
+    assert [c for c in reg.all_skill_classes() if c.name == "same_name"] == [First]
+    assert [c for c in reg.iter_skill_classes("u1") if c.name == "same_name"] == [UserOverride]

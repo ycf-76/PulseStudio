@@ -35,6 +35,15 @@ def test_category_filter_excludes_other_categories():
     assert [r["name"] for r in out] == ["b"]
 
 
+def test_empty_category_means_no_filter():
+    skills = [
+        _S("a", "创建", category="create"),
+        _S("b", "平台", category="platform"),
+    ]
+    out = search_skills(skills, "", category="", top_k=5)
+    assert sorted(r["name"] for r in out) == ["a", "b"]
+
+
 def test_no_match_returns_empty():
     assert search_skills([_S("a", "完全无关")], "量子力学", top_k=5) == []
 
