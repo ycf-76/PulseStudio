@@ -186,3 +186,34 @@ class TestSkillRegistrySingleton:
         r1 = SkillRegistry.instance()
         r2 = SkillRegistry.instance()
         assert r1 is r2
+
+
+def test_iter_skill_classes_user_overrides_system():
+    from app.core.skill_base import Skill
+    from app.core.skill_registry import SkillRegistry
+
+    class Sys(Skill):
+        node_type = "x"
+        name = "dup"
+
+        async def execute(self, inputs):
+            return {}
+
+    class User(Skill):
+        node_type = "x"
+        name = "dup"
+        owner_user_id = "u1"
+
+        async def execute(self, inputs):
+            return {}
+
+    reg = SkillRegistry()
+    reg.register(Sys)
+    reg.register(User)
+
+    default = [c for c in reg.iter_skill_classes() if c.name == "dup"][0]
+    assert default is Sys
+    mine = [c for c in reg.iter_skill_classes("u1") if c.name == "dup"][0]
+    assert mine is User
+    others = [c for c in reg.iter_skill_classes("u2") if c.name == "dup"][0]
+    assert others is Sys

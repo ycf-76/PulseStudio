@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -46,15 +47,28 @@ class CategoryMeta:
     label: str
     icon: str
     description: str
+    examples: tuple[str, ...] = ()
 
 
 CATEGORY_META: dict[SkillCategory, CategoryMeta] = {
-    SkillCategory.CREATE: CategoryMeta("创作", "🎨", "文案/卡片/图文/视频脚本"),
-    SkillCategory.ANALYZE: CategoryMeta("分析", "🔍", "诊断/复盘/数据/竞品分析"),
-    SkillCategory.OPERATE: CategoryMeta("运营", "📊", "画像/排期/热点/策略"),
-    SkillCategory.AUDIT: CategoryMeta("审核", "🛡", "风险/合规/质量门禁"),
-    SkillCategory.DEV: CategoryMeta("开发", "🛠", "文件/浏览器/工作流"),
-    SkillCategory.PLATFORM: CategoryMeta("平台", "🔌", "微信/飞书等外部平台"),
+    SkillCategory.CREATE: CategoryMeta(
+        "创作", "🎨", "文案/卡片/图文/视频脚本", ("compose_card_deck", "generate_video", "card_xiaohongshu")
+    ),
+    SkillCategory.ANALYZE: CategoryMeta(
+        "分析", "🔍", "诊断/复盘/数据/竞品分析", ("vl_analyze", "comment_insights", "topic_evaluator")
+    ),
+    SkillCategory.OPERATE: CategoryMeta(
+        "运营", "📊", "画像/排期/热点/策略", ("xhs_search", "trending_topics", "spawn_agent")
+    ),
+    SkillCategory.AUDIT: CategoryMeta(
+        "审核", "🛡", "风险/合规/质量门禁", ("post_scorer", "persona_check", "publish_checklist")
+    ),
+    SkillCategory.DEV: CategoryMeta(
+        "开发", "🛠", "文件/浏览器/工作流", ("file_read", "file_write", "file_edit")
+    ),
+    SkillCategory.PLATFORM: CategoryMeta(
+        "平台", "🔌", "微信/飞书等外部平台", ("wechat_send_text", "feishu_wiki_doc", "email_send")
+    ),
 }
 
 NODE_TYPE_TO_CATEGORY: dict[str, SkillCategory] = {
@@ -463,3 +477,74 @@ class SkillRouter:
         if len(result) > self.COMPACT_CATALOG_MAX_CHARS:
             result = result[: self.COMPACT_CATALOG_MAX_CHARS] + "\n\n⚠️ 工具目录已截断"
         return result
+
+
+def _han_bigrams(text: str) -> set[str]:
+    chars = [c for c in text if "一" <= c <= "鿿"]
+    return {chars[i] + chars[i + 1] for i in range(len(chars) - 1)}
+
+
+def _name_tokens(text: str) -> set[str]:
+    return {t for t in re.split(r"[^a-z0-9]+", text.lower()) if t}
+
+
+def search_skills(
+    skills: list[Any],
+    query: str,
+    category: str | SkillCategory | None = None,
+    top_k: int = 8,
+) -> list[dict[str, Any]]:
+    """确定性检索：名称精确 > 触发词 > 描述包含 > 名称 token / 中文二字组重合。"""
+    q = (query or "").strip().lower()
+    q_tokens = _name_tokens(q)
+    cat_filter = category
+    if isinstance(cat_filter, str) and cat_filter:
+        try:
+            cat_filter = SkillCategory(cat_filter)
+        except ValueError:
+            cat_filter = None
+
+    results: list[dict[str, Any]] = []
+    for skill in skills:
+        cat = infer_category(skill)
+        if cat_filter is not None and cat != cat_filter:
+            continue
+        name = (getattr(skill, "name", "") or "").lower()
+        desc = (getattr(skill, "description", "") or "").lower()
+        triggers = [
+            t.lower()
+            for t in (getattr(skill, "trigger_words", []) or [])
+            if isinstance(t, str) and t
+        ]
+
+        score = 0.0
+        if q:
+            if name == q:
+                score += 10
+            if q in name or (name and name in q):
+                score += 6
+            score += 5 * min(3, sum(1 for t in triggers if t in q))
+            if q in desc:
+                score += 4
+            name_tokens = _name_tokens(name)
+            if q_tokens and name_tokens:
+                score += 3 * len(q_tokens & name_tokens)
+            qb = _han_bigrams(q)
+            db = _han_bigrams(desc + " " + name + " " + " ".join(triggers))
+            if qb and db:
+                score += 3 * (len(qb & db) / len(qb))
+        else:
+            score = 1.0
+
+        if score > 0:
+            results.append(
+                {
+                    "skill": skill,
+                    "name": getattr(skill, "name", ""),
+                    "category": cat,
+                    "score": round(score, 3),
+                }
+            )
+
+    results.sort(key=lambda r: (-r["score"], r["name"]))
+    return results[: max(1, top_k)]

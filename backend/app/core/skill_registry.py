@@ -288,12 +288,20 @@ class SkillRegistry:
         candidates.sort(key=lambda x: x["score"], reverse=True)
         return candidates[:top_k]
 
-    def all_skill_classes(self) -> list[type[Skill]]:
-        seen: dict[str, type[Skill]] = {}
+    def iter_skill_classes(self, user_id: str = "") -> list[type[Skill]]:
+        """合并系统技能与指定用户的用户技能（用户同名覆盖系统）。"""
+        merged: dict[str, type[Skill]] = {}
         for skills_map in self._skills.values():
-            for name, skill_cls in skills_map.items():
-                seen.setdefault(name, skill_cls)
-        return list(seen.values())
+            for name, cls in skills_map.items():
+                merged[name] = cls
+        if user_id:
+            for skills_map in self._user_skills.get(user_id, {}).values():
+                for name, cls in skills_map.items():
+                    merged[name] = cls
+        return list(merged.values())
+
+    def all_skill_classes(self) -> list[type[Skill]]:
+        return self.iter_skill_classes("")
 
     def all_trigger_words_for_non_local_platforms(self) -> dict[str, str]:
         result: dict[str, str] = {}
