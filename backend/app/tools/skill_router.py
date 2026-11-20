@@ -58,7 +58,7 @@ CATEGORY_META: dict[SkillCategory, CategoryMeta] = {
         "分析", "🔍", "诊断/复盘/数据/竞品分析", ("vl_analyze", "comment_insights", "topic_evaluator")
     ),
     SkillCategory.OPERATE: CategoryMeta(
-        "运营", "📊", "画像/排期/热点/策略", ("xhs_search", "trending_topics", "spawn_agent")
+        "运营", "📊", "画像/排期/热点/策略", ("xhs_search", "content_calendar", "spawn_agent")
     ),
     SkillCategory.AUDIT: CategoryMeta(
         "审核", "🛡", "风险/合规/质量门禁", ("post_scorer", "persona_check", "publish_checklist")
@@ -67,7 +67,10 @@ CATEGORY_META: dict[SkillCategory, CategoryMeta] = {
         "开发", "🛠", "文件/浏览器/工作流", ("file_read", "file_write", "file_edit")
     ),
     SkillCategory.PLATFORM: CategoryMeta(
-        "平台", "🔌", "微信/飞书等外部平台", ("wechat_send_text", "feishu_wiki_doc", "email_send")
+        "平台",
+        "🔌",
+        "微信/飞书等外部平台",
+        ("wechat_send_text", "feishu_wiki_doc", "wechat_send_file"),
     ),
 }
 

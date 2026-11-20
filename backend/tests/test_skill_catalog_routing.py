@@ -147,6 +147,27 @@ def test_explicit_prompt_not_overridden():
     assert msgs[0]["content"] == "CUSTOM PROMPT"
 
 
+def test_production_entrypoints_inject_core_skill_names():
+    """锁住生产入口接线：/reactor/run、/reactor/stream、spawn_agent 子会话。
+
+    子会话构造依赖 AgentManager/ConcurrencyPool 等完整协作栈，行为级测试
+    成本过高；这里用源码断言锁住「父会话 core 名单必须透传」这一路径。
+    """
+    from pathlib import Path
+
+    import app.api.routers.reactor as reactor_router_mod
+    from app.engine.reactor import session as session_mod
+
+    router_src = Path(reactor_router_mod.__file__).read_text(encoding="utf-8")
+    assert router_src.count("core_skill_names=list(ALWAYS_LOAD_SKILLS)") == 2, (
+        "reactor_run 与 reactor_stream 都必须注入 ALWAYS_LOAD_SKILLS"
+    )
+    session_src = Path(session_mod.__file__).read_text(encoding="utf-8")
+    assert "core_skill_names=self._core_skill_names" in session_src, (
+        "spawn_agent 子会话必须透传父会话的常驻技能名单"
+    )
+
+
 # ---------------------------------------------------------------------------
 # P2: 二层披露（skill_doc）+ design 块独立消息
 # ---------------------------------------------------------------------------

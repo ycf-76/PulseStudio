@@ -57,3 +57,19 @@ def test_category_meta_examples_are_registered():
         assert meta.examples, f"{cat} 缺少 examples"
         for name in meta.examples:
             assert name in names, f"{cat} 的代表技能不存在: {name}"
+
+
+def test_category_examples_match_their_declared_category():
+    """L0 代表技能必须与 infer_category 的归类一致（否则分类摘要会自相矛盾）。"""
+    from app.core.skill_registry import SkillRegistry, ensure_builtin_skills_registered
+    from app.tools.skill_router import infer_category
+
+    ensure_builtin_skills_registered()
+    by_name = {c.name: c for c in SkillRegistry.instance().all_skill_classes()}
+    for cat, meta in CATEGORY_META.items():
+        assert meta.examples, f"{cat} 缺少 examples"
+        for name in meta.examples:
+            cls = by_name.get(name)
+            assert cls is not None, f"{cat} 的代表技能不存在: {name}"
+            actual = infer_category(cls)
+            assert actual == cat, f"{cat} 示例 {name} 实际归类为 {actual.value}"

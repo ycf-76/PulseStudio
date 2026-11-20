@@ -201,8 +201,20 @@ def build_skill_catalog(
         if not group:
             continue
         meta = CATEGORY_META[cat]
-        examples = "、".join(meta.examples)
-        lines.append(f"- {meta.icon} {meta.label}({cat.value})：{len(group)} 个，如 {examples}")
+        # 示例必须取自当前技能池：filtered 会话不得宣传池外技能；
+        # 池内交集不足 3 个时用该类池内技能补足（保持池内注册顺序）。
+        category_names = [getattr(s, "name", "") for s in group]
+        pool_name_set = set(category_names)
+        examples = [n for n in meta.examples if n in pool_name_set]
+        if len(examples) < 3:
+            for name in category_names:
+                if len(examples) >= 3:
+                    break
+                if name not in examples:
+                    examples.append(name)
+        lines.append(
+            f"- {meta.icon} {meta.label}({cat.value})：{len(group)} 个，如 {'、'.join(examples)}"
+        )
 
     core_skills = [s for s in named_skills if getattr(s, "name", "") in core_names]
     if core_skills:

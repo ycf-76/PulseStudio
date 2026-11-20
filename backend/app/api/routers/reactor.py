@@ -110,6 +110,7 @@ async def reactor_stream(
     user_id: str = Depends(get_current_user),
 ) -> StreamingResponse:
     """Run a task in Reactor mode with SSE streaming."""
+    from app.agents.registry import ALWAYS_LOAD_SKILLS
     from app.engine.factory import get_deepseek_llm
     from app.engine.reactor.session import ReactorSession, collect_reactor_skills
 
@@ -128,6 +129,7 @@ async def reactor_stream(
         max_iterations=request.max_iterations,
         skills=collect_reactor_skills(),
         dispatch_hooks=list(DEFAULT_DISPATCH_HOOKS),
+        core_skill_names=list(ALWAYS_LOAD_SKILLS),
     )
 
     original_emit_sse = session._emit_sse

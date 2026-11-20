@@ -12,6 +12,7 @@ import pytest
 from pydantic import BaseModel, Field
 
 from app.engine.reactor.prompt import (
+    _REQUIRED_MAX_CHARS,
     build_skill_catalog,
     build_skill_catalog_section,
     build_skill_doc,
@@ -100,6 +101,61 @@ def test_catalog_contains_every_pool_name():
     catalog = build_skill_catalog(skills, core_skill_names=["s0"])
     for s in skills:
         assert s.name in catalog
+
+
+def test_catalog_names_exactly_once():
+    """L0 条目名 ∪ L1 名单 = 技能池全集，且同一技能只出现一次（无重复）。"""
+    skills = [_FakeSkill("core_a"), _FakeSkill("a1"), _FakeSkill("p1", category="platform")]
+    catalog = build_skill_catalog(skills, core_skill_names=["core_a"])
+    l0 = {
+        line[2:].split(" — ")[0]
+        for line in catalog.splitlines()
+        if line.startswith("- ") and " — " in line
+    }
+    l1: set[str] = set()
+    for line in catalog.splitlines():
+        if not (line.startswith("**") and "**：" in line):
+            continue
+        for name in line.split("**：", 1)[1].split("、"):
+            assert name not in l1, f"{name} 在 L1 重复出现"
+            l1.add(name)
+    assert not (l0 & l1), "同一技能不得同时出现在 L0 与 L1"
+    assert (l0 | l1) == {s.name for s in skills}
+
+
+def test_l0_examples_stay_within_filtered_pool():
+    """filtered 池：L0「如 …」只能用池内技能，不足 3 个用池内该类补足。"""
+    skills = [
+        _FakeSkill("wechat_send_text", category="platform"),
+        _FakeSkill("x1", category="platform"),
+        _FakeSkill("x2", category="platform"),
+        _FakeSkill("s1", category="create"),
+    ]
+    pool_names = {s.name for s in skills}
+    catalog = build_skill_catalog(skills)
+    digest_lines = [line for line in catalog.splitlines() if " 个，如 " in line]
+    assert digest_lines, "分类摘要应包含「如 …」示例"
+    for line in digest_lines:
+        for name in line.split("如 ", 1)[1].split("、"):
+            assert name in pool_names, f"L0 示例 {name} 不在当前技能池内"
+    assert "如 wechat_send_text、x1、x2" in catalog
+    assert "feishu_wiki_doc" not in catalog, "池外代表技能不得进入分类摘要"
+
+
+def test_required_line_truncated_to_max_chars():
+    """必填行截断：常驻技能的超长必填说明不超过 _REQUIRED_MAX_CHARS。"""
+    long_desc = "超长" * 120
+    schema_cls = type(
+        "S",
+        (BaseModel,),
+        {"__annotations__": {"q": str}, "q": Field(description=long_desc)},
+    )
+    catalog = build_skill_catalog(
+        [_FakeSkill("x", "d", schema=schema_cls)], core_skill_names=["x"]
+    )
+    required_lines = [ln for ln in catalog.splitlines() if ln.strip().startswith("必填: ")]
+    assert len(required_lines) == 1
+    assert len(required_lines[0].strip()[len("必填: ") :]) <= _REQUIRED_MAX_CHARS
 
 
 def test_find_skills_is_not_a_skill_entry():

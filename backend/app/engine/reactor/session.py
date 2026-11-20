@@ -2292,6 +2292,9 @@ class ReactorSession:
                     auto_approve=self.auto_approve,
                     collab_mode=self._collab_mode,
                     system_prompt_prefix=sub_prefix,
+                    # 常驻名单透传父会话；白名单子 Agent 的 core ∩ 子池
+                    # 交集由目录渲染层处理（池外名字自动忽略）。
+                    core_skill_names=self._core_skill_names,
                 )
                 # 一次性确认跟随主会话：用户本轮已批准过 skill_call，
                 # 子 Agent 里同类低风险调用不该再弹卡打断。
