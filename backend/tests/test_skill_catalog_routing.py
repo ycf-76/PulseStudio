@@ -1,22 +1,16 @@
-"""P1 技能目录路由测试：SkillRouter 接线 + 热/冷加载。
+"""技能目录与会话接线测试：静态 prompt、常驻名单、skill_doc 二层披露。
 
-验收标准（对应提示词架构 P1 方案）：
-1. 路由顺序：触发命中的技能优先于 hot 保序入选（hot 池可超 max_tools）
+验收标准（对应渐进式披露方案）：
+1. 路由顺序：触发命中的技能优先于 hot 保序入选（SkillRouter 契约保持不变）
 2. build_session 接回 _build_skills：creation_type 裁剪技能池，None 全量兜底
-3. ReactorSession 首轮 run() 按真实 user_intent 路由目录：
-   - 完整条目 ≤ 上限，未选中技能列名兜底
-   - _skills 保持全集（执行侧不受影响）
-   - 二次调用目录固定（缓存友好）；显式 system_prompt 不覆盖
-4. 体积：路由后目录段显著小于全量目录（实测 43.6k → ~8k）
+3. 主 prompt 构造期一次生成：不同意图的 _build_initial_messages 前缀完全一致
+4. 常驻技能展开、其余技能列名、分类摘要同处一个目录
+5. P2 二层披露：skill_call 首次调用附带 skill_doc，之后不再附
 """
 
 import pytest
 
-from app.engine.reactor.prompt import (
-    build_skill_catalog,
-    build_skill_catalog_section,
-)
-from app.engine.reactor.session import _SKILL_CATALOG_MAX_TOOLS, ReactorSession
+from app.engine.reactor.session import ReactorSession
 from app.tools.skill_router import SkillRouter
 
 
@@ -31,6 +25,7 @@ class _FakeSkill:
         self.description = f"{name} 的测试描述"
         self.usage_hint = ""
         self.input_schema = None
+        self.node_type = ""
 
 
 def test_triggered_beats_hot_truncation():
@@ -68,7 +63,8 @@ def test_cold_requires_trigger_under_enforce_priority():
 def test_build_skills_creation_type_filtering():
     """测试: _build_skills 技能池裁剪（P1 接线核心）
     场景: creation_type=short_video / None / 未知值
-    预期: short_video 池 < 全量且非空；None 与未知值保持全量兜底
+    预期: short_video 池 < 全量且非空；None 与未知值保持全量兜底；
+         常驻的 vl_analyze 必须出现在 short_video 池
     """
     from app.agents.registry import _build_skills
 
@@ -77,6 +73,7 @@ def test_build_skills_creation_type_filtering():
     assert len(full) > 100, "全量池应 ≥ 100（当前 140+）"
     assert 0 < len(short_video) < len(full)
     assert set(map(id, short_video)) <= set(map(id, full)), "裁剪池必须是全量子集"
+    assert "vl_analyze" in {getattr(s, "name", "") for s in short_video}
     unknown = _build_skills(None, "nonexistent_type")
     assert len(unknown) == len(full), "未知 creation_type 应兜底全量"
 
@@ -122,152 +119,32 @@ def test_build_skills_whitelist_exact():
     assert names <= {"trending_search"}
 
 
-def _make_session(n_hot=45, extra=()):
-    """构造带 fake 技能的 ReactorSession（无 LLM，不走网络）。"""
-    skills = [_FakeSkill(f"h{i:02d}") for i in range(n_hot)] + list(extra)
-    return ReactorSession(skills=skills), skills
+def _make_static_session():
+    skills = [_FakeSkill("h00"), _FakeSkill("h01"), _FakeSkill("h02")]
+    return ReactorSession(skills=skills, core_skill_names=["h00"]), skills
 
 
-def test_session_routes_catalog_on_first_run():
-    """测试: 首轮 run 路由目录
-    场景: 45 hot + 1 触发命中技能，首轮 _build_initial_messages
-    预期: 目录完整条目 = max_tools 上限；命中技能在目录中；
-         _skills 全集不变；列名兜底段存在
-    """
-    session, skills = _make_session(
-        extra=[_FakeSkill("coffee_skill", category="analyze", priority="warm", triggers=["咖啡"])]
-    )
-    before = len(session._skills)
-    msgs = session._build_initial_messages("帮我做一杯咖啡", None)
-    sp = msgs[0]["content"]
-    assert "## 可用技能" in sp
-    assert "- coffee_skill —" in sp
-    assert "其他可用技能（未展开，可按名直接调用 skill_call）：" in sp
-    # 目录完整条目数受上限约束（数条目行而非全文 bullet，模板里也有列表）
-    catalog = sp[sp.index("## 可用技能") : sp.index("skill_call 用法")]
-    entries = [l for l in catalog.splitlines() if l.startswith("- ")]
-    assert len(entries) <= _SKILL_CATALOG_MAX_TOOLS
-    # 执行侧全集不受路由影响
-    assert len(session._skills) == before
-    assert session._prompt_routed is True
-
-
-def test_session_catalog_stable_on_second_run():
-    """测试: 目录首轮后固定（缓存友好）
-    场景: 同一 session 连续两次 _build_initial_messages，意图不同
-    预期: system prompt 不变
-    """
-    session, _ = _make_session(n_hot=5)
-    m1 = session._build_initial_messages("做图文", None)
-    m2 = session._build_initial_messages("完全不同的意图：发飞书", None)
+def test_system_prompt_is_static_across_turns():
+    session, _ = _make_static_session()
+    m1 = session._build_initial_messages("做一张卡片", None)
+    m2 = session._build_initial_messages("发一条飞书消息", None)
     assert m1[0]["content"] == m2[0]["content"]
-
-
-def test_session_explicit_prompt_not_overridden():
-    """测试: 显式 system_prompt 不被路由覆盖
-    场景: 调用方显式传入 system_prompt
-    预期: 路由跳过，prompt 原样保留
-    """
-    skills = [_FakeSkill(f"h{i:02d}") for i in range(5)]
-    session = ReactorSession(system_prompt="CUSTOM PROMPT", skills=skills)
-    msgs = session._build_initial_messages("任意意图", None)
-    assert msgs[0]["content"] == "CUSTOM PROMPT"
     assert session._prompt_routed is False
 
 
-def test_session_routing_failure_falls_back_to_full_catalog():
-    """测试: 路由异常兜底
-    场景: 路由器抛异常（select_skills 被 monkeypatch 破坏）
-    预期: 保留全量目录，不抛错
-    """
-    session, _ = _make_session(n_hot=5)
-    import app.tools.skill_router as sr
-
-    original = sr.SkillRouter.select_skills
-
-    def _boom(self, all_skills, user_message):
-        raise RuntimeError("router down")
-
-    sr.SkillRouter.select_skills = _boom
-    try:
-        msgs = session._build_initial_messages("做图文", None)
-        assert "## 可用技能" in msgs[0]["content"]
-        assert "- h00 —" in msgs[0]["content"], "兜底应保留全量目录"
-    finally:
-        sr.SkillRouter.select_skills = original
-
-
-def test_extra_names_block_rendering():
-    """测试: 列名段渲染
-    场景: build_skill_catalog_section 传入 extra_names
-    预期: 含标题行与名字；空列表时不渲染该段
-    （注意：skills.md 模板的约定说明里也含「其他可用技能」字样，
-     断言须用带全角冒号的完整标题行区分）
-    """
-    skills = [_FakeSkill("s1"), _FakeSkill("s2")]
-    section = build_skill_catalog_section(skills, extra_names=["a", "b", "c"])
-    assert "其他可用技能（未展开，可按名直接调用 skill_call）：" in section
-    assert "a、b、c" in section
-    plain = build_skill_catalog_section(skills, extra_names=None)
-    assert "其他可用技能（未展开" not in plain
-
-
-def test_extra_names_deduped_against_selected():
-    """测试: session 路由后列名与目录条目不重复
-    场景: 池子(45 hot) > max_tools(40)，必然产生列名段
-    预期: extra_names 排除已选中技能名，且条目+列名覆盖全集
-    """
-    session, _ = _make_session(n_hot=45)
-    session._build_initial_messages("做图文", None)
+def test_core_skill_expanded_and_others_listed():
+    session, skills = _make_static_session()
     sp = session.system_prompt
-    catalog = sp[sp.index("## 可用技能") : sp.index("skill_call 用法")]
-    entry_names = {l[2:].split(" — ")[0] for l in catalog.splitlines() if l.startswith("- ")}
-    assert len(entry_names) == 40, "45 hot 池应截断到 40 条目"
-    extra_block = catalog[catalog.index("其他可用技能（未展开") :]
-    listed = {
-        n.strip()
-        for l in extra_block.splitlines()
-        if l.startswith("  ") and "、" in l
-        for n in l.strip().split("、")
-    }
-    assert not (entry_names & listed), "列名段不得与目录条目重复"
-    assert len(listed) == 5, "45 - 40 = 5 个未选中技能列名兜底"
-    assert (entry_names | listed) == {f"h{i:02d}" for i in range(45)}
+    assert "- h00 —" in sp
+    for s in skills:
+        assert s.name in sp
+    assert "### 技能分类" in sp
 
 
-@pytest.mark.integration
-def test_real_registry_routed_catalog_size():
-    """测试: 真实 registry 体积验收（P1）
-    场景: chat_agent + creation_type=short_video，首轮路由
-    预期: 目录段 < 10000 字符（P0 后全量 21.7k，P0 前 43.6k）
-    """
-    import app.engine.factory as factory_mod
-    from app.agents.registry import get_agent_registry
-
-    original = factory_mod.get_deepseek_llm
-    factory_mod.get_deepseek_llm = lambda model=None: None
-    try:
-        session = get_agent_registry().build_session("chat_agent", creation_type="short_video")
-    finally:
-        factory_mod.get_deepseek_llm = original
-    msgs = session._build_initial_messages("帮我做一期手冲咖啡的短视频", None)
-    sp = msgs[0]["content"]
-    catalog = sp[sp.index("## 可用技能") : sp.index("skill_call 用法")]
-    entries = [l for l in catalog.splitlines() if l.startswith("- ")]
-    assert len(entries) <= _SKILL_CATALOG_MAX_TOOLS
-    assert len(catalog) < 10000
-    # 目录条目 + 列名应覆盖全部技能池（不丢可发现性）
-    pool = session._skills
-    entry_names = {e[2:].split(" — ")[0] for e in entries}
-    extra_block = catalog[catalog.index("其他可用技能") :] if "其他可用技能" in catalog else ""
-    listed = {
-        n.strip()
-        for l in extra_block.splitlines()
-        if l.startswith("  ") and "、" in l
-        for n in l.strip().split("、")
-    }
-    pool_names = {getattr(s, "name", "") for s in pool}
-    assert (entry_names | listed) >= pool_names, "条目+列名必须覆盖技能池全集"
+def test_explicit_prompt_not_overridden():
+    session = ReactorSession(system_prompt="CUSTOM PROMPT", skills=[_FakeSkill("h00")])
+    msgs = session._build_initial_messages("任意意图", None)
+    assert msgs[0]["content"] == "CUSTOM PROMPT"
 
 
 # ---------------------------------------------------------------------------
@@ -288,6 +165,7 @@ class _DocFakeSkill:
     skill_category = "analyze"
     skill_priority = "hot"
     trigger_words = []
+    node_type = ""
 
     def __init__(self):
         from pydantic import BaseModel, Field

@@ -63,8 +63,8 @@ def _paused_reason(reason: str) -> bool:
 
 _DISPATCH_TIMEOUT_SECONDS = 120
 _MESSAGES_MAX_LEN = 60
-# P1 目录路由：技能目录完整条目上限（业界经验线 ~40-50 后选择精度下降；
-# 未选中技能以「其他可用技能」列名兜底，不损失可调用性）
+# 仅保留给 deprecated 的 _route_system_prompt 回滚路径；主链路的静态分层
+# 目录不再按 40 条上限裁剪技能（L0 常驻 + L1 名单覆盖技能池全集）。
 _SKILL_CATALOG_MAX_TOOLS = 40
 
 
@@ -94,6 +94,7 @@ class ReactorSession:
         collab_mode: str = "proactive",
         creation_type: str | None = None,
         system_prompt_prefix: str | None = None,
+        core_skill_names: list[str] | None = None,
     ) -> None:
         self.llm = llm
         self.primitives = {p.name: p for p in (primitives or list(PRIMITIVES_BY_NAME.values()))}
@@ -121,10 +122,13 @@ class ReactorSession:
         self._system_prompt_prefix = (system_prompt_prefix or "").strip()
         # P2-2 二层披露哨兵：每个技能的 skill_doc 只随首次调用返回一次
         self._skill_doc_sent: set[str] = set()
+        # 渐进式披露：常驻技能名单由能力层注入（内核不硬编码业务技能名）
+        self._core_skill_names = list(core_skill_names) if core_skill_names else []
         self.system_prompt = system_prompt or get_reactor_system_prompt(
             skills=self._skills,
             user_message=getattr(self, "_initial_message", ""),
             creation_type=self._creation_type,
+            core_skill_names=self._core_skill_names,
         )
         self.system_prompt = self._with_persona(self.system_prompt)
         self.observer = observer
@@ -249,9 +253,8 @@ class ReactorSession:
             self._context_manager = context_manager
         elif context_manager is not None:
             # 多轮会话走 ContextManager 时不会经过 _build_initial_messages，
-            # 历史上会因此一直沿用构造期的全量技能目录。这里补一次路由，并同步
-            # ContextManager 持有的 system prompt，避免每轮都吃 30K token。
-            self._route_system_prompt(user_intent)
+            # 这里同步构造期生成的静态 system prompt（含分层技能目录），
+            # 保证前缀跨轮稳定、LLM 缓存可命中（2026-11 起不再首轮路由）。
             try:
                 context_manager.set_system_prompt(self.system_prompt)
             except Exception:
@@ -1601,11 +1604,14 @@ class ReactorSession:
 
     _CONTEXT_SUMMARY_MAX_CHARS = 4000
 
+    # deprecated: 2026-11 起主链路不再调用，仅作回滚参考。
+    # 渐进式披露主链路使用「静态分层目录 + find_skills 按需检索」，不再按
+    # 首轮意图裁剪目录（首轮路由会冻结后续意图，且破坏 prompt 前缀缓存）。
     def _route_system_prompt(self, user_intent: str) -> None:
         """P1：首轮 run() 时按真实用户意图重建技能目录（触发词路由）。
 
         - _skills 保持全集（skill_call 执行侧 / 澄清门 / 分类器都查它），
-          只有目录展示被路由裁剪；未选中技能以「其他可用技能」列名兜底
+          路由只裁剪目录展示（回滚路径，非主链路）
         - 显式传入 system_prompt 的调用方不覆盖；只执行一次（首轮后固定，
           保证多轮对话 system prompt 前缀稳定，利于 LLM 上下文缓存命中）
         - 路由结果为空时不替换（防御性兜底，保留全量目录）
@@ -1622,18 +1628,12 @@ class ReactorSession:
             selected = list(routing.selected_skills)
             if not selected:
                 return
-            selected_names = {getattr(s, "name", "") for s in selected}
-            extra_names = [
-                n
-                for n in (getattr(s, "name", "") for s in self._skills)
-                if n and n not in selected_names
-            ]
             self.system_prompt = self._with_persona(
                 get_reactor_system_prompt(
                     skills=selected,
                     user_message=user_intent,
                     creation_type=self._creation_type,
-                    extra_skill_names=extra_names,
+                    core_skill_names=[],
                 )
             )
         except Exception:
@@ -1644,7 +1644,7 @@ class ReactorSession:
         user_intent: str,
         context: dict[str, Any] | None,
     ) -> list[dict[str, Any]]:
-        self._route_system_prompt(user_intent)
+        # 静态 prompt（2026-11）：主链不再首轮路由，构造期一次生成后跨轮复用。
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.system_prompt},
         ]
@@ -2945,6 +2945,7 @@ def build_reactor_session(
     collab_mode: str = "proactive",
     creation_type: str | None = None,
     system_prompt_prefix: str | None = None,
+    core_skill_names: list[str] | None = None,
 ) -> ReactorSession:
     """Factory: build a ReactorSession with the given LLM, all primitives, and SSE.
 
@@ -2963,6 +2964,8 @@ def build_reactor_session(
                 LLM 才知道用 skill_call 调业务技能（P0-1）。
         collab_mode: 协作模式 — "proactive"（默认，子 Agent 可主动协作）/
                      "explicit"（仅显式请求时协作）/"disabled"（禁用子 Agent）。
+        core_skill_names: 常驻技能名单（由能力层注入；内核不硬编码业务技能名）。
+                          目录中命中的技能会展开完整描述 + 必填参数 + usage_hint。
     """
     if llm is None:
         from app.engine.factory import get_deepseek_llm
@@ -3017,4 +3020,5 @@ def build_reactor_session(
         collab_mode=collab_mode,
         creation_type=creation_type,
         system_prompt_prefix=system_prompt_prefix,
+        core_skill_names=core_skill_names,
     )

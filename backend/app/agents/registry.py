@@ -212,6 +212,9 @@ ALWAYS_LOAD_SKILLS: list[str] = [
     "file_read",
     "file_edit",
     "file_write",
+    # 纯文本主模型看图的唯一通道（视觉理解跨创作类型常驻），且必须出现在
+    # 每个 creation_type 池里——目录常驻展开同时依赖本名单注入。
+    "vl_analyze",
     "skill_create",
     # 读链接是跨创作类型的通用能力（用户在任何环节都可能粘贴一个网页/笔记链接），
     # 且没有 bash 通路（bash 白名单不含 curl 的可用描述），必须常驻。
@@ -379,6 +382,7 @@ class AgentRegistry:
             skills=skill_instances,
             creation_type=creation_type,
             system_prompt_prefix=agent_def.persona or None,
+            core_skill_names=list(ALWAYS_LOAD_SKILLS),
         )
 
         return session

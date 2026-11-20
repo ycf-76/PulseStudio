@@ -13,19 +13,24 @@ independent template file, Python side renders with variable substitution.
 
 from __future__ import annotations
 
-from collections import Counter
+import re
 from pathlib import Path
 
 from pydantic_core import PydanticUndefined
 
 from app.engine.reactor.primitives import ALL_PRIMITIVES
+from app.tools.skill_router import CATEGORY_META, SkillCategory, infer_category
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
-# 技能描述注入目录时的截断长度：目录只需"做什么+何时用"，细节留给 usage_hint
+# 参数描述截断长度（字段说明）：保持 80 字，仅用于参数层
 _DESC_MAX_CHARS = 80
+# 目录层技能描述截断长度：需要完整保留「做什么 + 当用户…时使用」
+_DESC_CATALOG_MAX_CHARS = 160
 # 目录「必填」行的截断长度：必填字段是硬约束必须前置，但不能把目录撑爆
 _REQUIRED_MAX_CHARS = 160
+# 「当用户…时使用」片段（保留触发语料，兼容全角/半角句读）
+_WHEN_TO_USE_RE = re.compile(r"当用户[^。；;]{0,150}?时使用")
 
 
 def _load_template(name: str) -> str:
@@ -129,97 +134,127 @@ def build_skill_doc(skill) -> str:
     return "\n".join(lines)
 
 
-def build_skill_catalog(skills: list | None) -> str:
-    """从 session._skills 生成「可用技能」清单文本（一层目录）。
+def _truncate_desc(desc: str, limit: int = _DESC_CATALOG_MAX_CHARS) -> str:
+    """目录层描述截断：句子感知 + 保留「当用户…时使用」片段。
 
-    skills 为 ReactorSession._skills（SkillRegistry 各 node_type 的实例）。
+    关键不变量：
+    - 任何被截断的条目以 `…` 结尾；
+    - 原描述含「当用户…时使用」且片段长度 ≤ limit 时，结果必须包含该片段
+      （触发语料是模型匹配用户措辞的依据，硬切会直接切掉它）。
+    """
+    text = re.sub(r"\s+", " ", (desc or "").strip())
+    if len(text) <= limit:
+        return text
+    match = _WHEN_TO_USE_RE.search(text)
+    if match:
+        clause = match.group(0)
+        if len(clause) >= limit:
+            return clause[: limit - 1] + "…"
+        prefix = text[: match.start()].rstrip("、，,;； ")
+        room = limit - len(clause)
+        prefix = prefix[: max(0, room)].rstrip("、，,;； ")
+        return (prefix + clause) + "…"
+    cut = max(text.rfind("。", 0, limit), text.rfind("；", 0, limit), text.rfind(";", 0, limit))
+    if cut >= 40:
+        return text[: cut + 1] + "…"
+    return text[: limit - 1] + "…"
+
+
+def _append_usage_hint(lines: list[str], hint: str, indent: str) -> None:
+    """逐行追加 usage_hint（跳过空行），统一缩进。"""
+    for hl in (hint or "").splitlines():
+        hl = hl.strip()
+        if hl:
+            lines.append(f"{indent}{hl}")
+
+
+def build_skill_catalog(
+    skills: list | None,
+    core_skill_names: list[str] | None = None,
+) -> str:
+    """从 session._skills 生成分层技能目录（L0 分类摘要 + 常驻 + L1 名单）。
+
+    skills 为 ReactorSession._skills（SkillRegistry 各 node_type 的实例/类）。
     返回空字符串表示无技能可用（不改写 prompt）。
 
-    体积治理：
-    - P0：相同参数行 ≥2 技能共享时提升为顶部「通用参数」一行
-    - P2：独立参数行不再进目录（随 skill_call 首次调用以 skill_doc
-      二层披露），闸门纪律 usage_hint 保留在目录——剥离会有首次
-      调用跳过确认闸门的风险，收益（~1-2k 字符）不抵风险
-    - P3：含必填字段的技能单独补一行「必填: ...」——必填缺失是 100%
-      失败，必须前置；可选字段仍留在二层 skill_doc
+    结构：
+    - L0 分类摘要：每类数量 + CATEGORY_META.examples 代表技能
+    - L0 常驻技能：core_skill_names ∩ 技能池，展开截断描述 + 必填 + usage_hint
+    - L1 其他技能：按类别只列名字；usage_hint 作为纪律行保留（安全约束）
     """
     if not skills:
         return ""
-    entry_lines: list[str] = []
-    param_rows: list[str | None] = []
-    for s in skills:
-        name = getattr(s, "name", "")
-        if not name:
+    named_skills = [s for s in skills if getattr(s, "name", "")]
+    if not named_skills:
+        return ""
+    core_names = set(core_skill_names or [])
+
+    grouped: dict[SkillCategory, list] = {}
+    for s in named_skills:
+        grouped.setdefault(infer_category(s), []).append(s)
+
+    lines: list[str] = [
+        "### 技能分类（不确定用哪个时，先调 find_skills 检索；find_skills 是工具，不要放进 skill_call）"
+    ]
+    for cat in SkillCategory:
+        group = grouped.get(cat) or []
+        if not group:
             continue
-        desc = (getattr(s, "description", "") or "").strip().replace("\n", " ")
-        entry_lines.append(f"- {name} — {desc[:_DESC_MAX_CHARS]}")
-        # 能力侧自带用法指引（frontmatter/类属性 usage_hint），内核零业务知识
-        hint = (getattr(s, "usage_hint", "") or "").strip()
-        if hint:
-            for hl in hint.splitlines():
-                hl = hl.strip()
-                if hl:
-                    entry_lines.append(f"  {hl}")
-        schema_cls = getattr(s, "input_schema", None)
-        param_rows.append(_render_schema_params(schema_cls) if schema_cls is not None else None)
-        # P3：必填字段前置。目录剥掉了独立参数行，若不补这一行，
-        # 模型只能凭描述猜字段名（某搜索技能的 keyword 在目录里
-        # 一次都不出现 → 首调必缺参）。
-        required_line = _render_required_params(schema_cls) if schema_cls is not None else ""
-        if required_line:
-            entry_lines.append(f"  必填: {required_line}")
+        meta = CATEGORY_META[cat]
+        examples = "、".join(meta.examples)
+        lines.append(f"- {meta.icon} {meta.label}({cat.value})：{len(group)} 个，如 {examples}")
 
-    # 通用参数去重：同一参数行出现 ≥2 次时只在顶部写一次（109 个 SKILL.md
-    # 技能共用同一 schema，不去重会让同一段参数说明重复上百遍）
-    counter = Counter(p for p in param_rows if p)
-    out: list[str] = []
-    if counter:
-        common_params, count = counter.most_common(1)[0]
-        if count >= 2:
-            out.append(f"通用参数: {common_params}")
-    out.extend(entry_lines)
-    return "\n".join(out)
+    core_skills = [s for s in named_skills if getattr(s, "name", "") in core_names]
+    if core_skills:
+        lines.append("")
+        lines.append("### 常驻技能（直接可用）")
+        for s in core_skills:
+            name = getattr(s, "name", "")
+            desc = _truncate_desc(getattr(s, "description", "") or "")
+            lines.append(f"- {name} — {desc}")
+            schema_cls = getattr(s, "input_schema", None)
+            required_line = _render_required_params(schema_cls) if schema_cls is not None else ""
+            if required_line:
+                lines.append(f"  必填: {required_line}")
+            _append_usage_hint(lines, getattr(s, "usage_hint", "") or "", "  ")
 
+    other_skills = [s for s in named_skills if getattr(s, "name", "") not in core_names]
+    if other_skills:
+        lines.append("")
+        lines.append("### 其他技能（按类别列出；不确定时先调 find_skills）")
+        other_grouped: dict[SkillCategory, list] = {}
+        for s in other_skills:
+            other_grouped.setdefault(infer_category(s), []).append(s)
+        for cat in SkillCategory:
+            group = other_grouped.get(cat) or []
+            if not group:
+                continue
+            meta = CATEGORY_META[cat]
+            names = "、".join(getattr(s, "name", "") for s in group)
+            lines.append(f"**{meta.icon} {meta.label}（{len(group)}）**：{names}")
+            for s in group:
+                hint = (getattr(s, "usage_hint", "") or "").strip()
+                if not hint:
+                    continue
+                lines.append(f"  - {getattr(s, 'name', '')} 用法说明：")
+                _append_usage_hint(lines, hint, "    ")
 
-# 「其他可用技能」每行列出的名字数：一行 8 个左右，控制行宽
-_EXTRA_NAMES_PER_LINE = 8
-
-
-def _build_extra_names_block(extra_names: list[str] | None) -> str:
-    """路由未选中技能的列名段（P1）：只列名字不展开描述。
-
-    目录只展示路由命中子集时，其余技能以列名兜底——LLM 可按名直接
-    skill_call 调用（session._skills 始终保持全集，执行侧不受路由影响）。
-    """
-    if not extra_names:
-        return ""
-    names = [n.strip() for n in extra_names if n and n.strip()]
-    if not names:
-        return ""
-    lines = ["其他可用技能（未展开，可按名直接调用 skill_call）："]
-    for i in range(0, len(names), _EXTRA_NAMES_PER_LINE):
-        lines.append("  " + "、".join(names[i : i + _EXTRA_NAMES_PER_LINE]))
     return "\n".join(lines)
 
 
 def build_skill_catalog_section(
     skills: list | None,
-    extra_names: list[str] | None = None,
+    core_skill_names: list[str] | None = None,
 ) -> str:
-    """完整「可用技能」段（清单 + skill_call 用法）；无技能时返回空串。
-
-    extra_names：路由未选中、仅列名的技能（P1）。None/空 = 全量目录模式。
+    """完整「可用技能」段（分层目录 + skill_call/find_skills 用法）；无技能返回空串。
 
     Rendered from templates/skills.md — adding/changing skill protocol
     rules = editing that file, zero edits to Python.
     """
-    catalog = build_skill_catalog(skills)
-    extra_block = _build_extra_names_block(extra_names)
-    if not catalog and not extra_block:
+    catalog = build_skill_catalog(skills, core_skill_names)
+    if not catalog:
         return ""
-    return "\n" + _load_template("skills.md").format(
-        skill_catalog="\n".join(x for x in (catalog, extra_block) if x)
-    )
+    return "\n" + _load_template("skills.md").format(skill_catalog=catalog)
 
 
 def build_design_context_block(
@@ -253,7 +288,7 @@ def get_reactor_system_prompt(
     skills: list | None = None,
     user_message: str = "",
     creation_type: str | None = None,
-    extra_skill_names: list[str] | None = None,
+    core_skill_names: list[str] | None = None,
 ) -> str:
     """Build the full system prompt by assembling modular template files.
 
@@ -269,6 +304,9 @@ def get_reactor_system_prompt(
     P2-3：system prompt 不再拼接 design 动态块（由 build_design_context_block
     单独构建、调用方注入动态区）；user_message/creation_type 参数保留仅为
     签名兼容，不参与组装。
+
+    渐进式披露：core_skill_names 由能力层（agents 装配处）注入，本文件不
+    硬编码任何业务技能名（engine 纯净度契约）。
     """
     tool_descriptions = build_tool_descriptions()
     parts: list[str] = [
@@ -277,7 +315,7 @@ def get_reactor_system_prompt(
         _load_template("discipline.md"),
     ]
 
-    catalog_section = build_skill_catalog_section(skills, extra_skill_names)
+    catalog_section = build_skill_catalog_section(skills, core_skill_names)
     if catalog_section:
         parts.append(catalog_section)
 

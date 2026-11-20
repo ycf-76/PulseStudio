@@ -71,6 +71,7 @@ async def reactor_run(
     user_id: str = Depends(get_current_user),
 ) -> ReactorRunResponse:
     """Run a task in Reactor mode (synchronous, returns full result with steps)."""
+    from app.agents.registry import ALWAYS_LOAD_SKILLS
     from app.engine.reactor.session import build_reactor_session
 
     permissions = _parse_permissions(request.permissions)
@@ -81,6 +82,7 @@ async def reactor_run(
         workflow_id=request.session_id or "",
         allowed_permissions=permissions,
         max_iterations=request.max_iterations,
+        core_skill_names=list(ALWAYS_LOAD_SKILLS),
     )
 
     start = time.monotonic()
