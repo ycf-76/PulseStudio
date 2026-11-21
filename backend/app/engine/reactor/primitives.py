@@ -430,7 +430,8 @@ class SkillCallPrimitive(Primitive):
             return {
                 "ok": False,
                 "error": f"unknown skill: {skill_name}",
-                "hint": "技能名见系统提示「可用技能」清单",
+                "did_you_mean": self._did_you_mean(skill_name, user_id, kwargs),
+                "hint": "技能名见系统提示「可用技能」清单；也可先调 find_skills 检索",
             }
 
         # 空探针：技能有必填参数但本次一个都没给 → 不执行，只回参数说明书。
@@ -516,6 +517,57 @@ class SkillCallPrimitive(Primitive):
         result.setdefault("ok", True)
         result["_skill"] = skill_name
         return result
+
+    @staticmethod
+    def _did_you_mean(
+        skill_name: str, user_id: str, kwargs: dict[str, Any]
+    ) -> list[dict[str, str]]:
+        """未命中技能的近似候选：池优先、全局注册表补齐，最多 5 条。
+
+        dispatch 期间的权威技能池/用户身份经 ContextVar 传入（不进 tool args），
+        kwargs 同名私有键仅作单测直调兜底。只读，不执行任何技能。
+        """
+        from app.core.skill_registry import SkillRegistry
+        from app.engine.protocol.skill_context import current_skill_pool, current_user_id
+        from app.tools.skill_router import search_skills
+
+        ctx_pool = current_skill_pool.get()
+        pool = list(ctx_pool) if ctx_pool else list(kwargs.get("_skill_pool") or [])
+        ctx_user_id = current_user_id.get()
+        uid = str(ctx_user_id or kwargs.get("_user_id") or user_id or "")
+
+        candidates: list[Any] = []
+        seen: set[str] = set()
+        for skill in pool:
+            name = str(getattr(skill, "name", "") or "")
+            if name and name not in seen:
+                seen.add(name)
+                candidates.append(skill)
+        try:
+            for cls in SkillRegistry.instance().iter_skill_classes(user_id=uid):
+                name = str(getattr(cls, "name", "") or "")
+                if not name or name in seen:
+                    continue
+                seen.add(name)
+                try:
+                    candidates.append(cls())
+                except Exception:
+                    candidates.append(cls)
+        except Exception:
+            logger.debug("[skill_call] global skill lookup failed for suggestions")
+
+        try:
+            matches = search_skills(candidates, skill_name, top_k=5)
+        except Exception:
+            logger.debug("[skill_call] suggestion search failed for %s", skill_name)
+            return []
+        return [
+            {
+                "name": r["name"],
+                "description": (getattr(r["skill"], "description", "") or "")[:80],
+            }
+            for r in matches
+        ]
 
 
 _FIND_SKILLS_DESC_MAX = 400

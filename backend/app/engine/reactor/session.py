@@ -2579,10 +2579,23 @@ class ReactorSession:
         return {"skill_doc": doc, **result}
 
     def _build_skill_doc(self, skill_name: str) -> str:
-        """按名查 _skills 全集构建该技能的二层说明（查不到返回空）。"""
+        """按名构建该技能的二层说明：先查会话技能池，再回退全局注册表。"""
         for s in self._skills:
             if getattr(s, "name", "") == skill_name:
                 return build_skill_doc(s)
+        try:
+            from app.core.skill_registry import (
+                ensure_builtin_skills_registered,
+                get_skill_class_by_name,
+            )
+
+            ensure_builtin_skills_registered()
+            user_id = str((getattr(self, "_run_context", {}) or {}).get("user_id") or "")
+            cls = get_skill_class_by_name(skill_name, user_id=user_id)
+            if cls is not None:
+                return build_skill_doc(cls())
+        except Exception:
+            return ""
         return ""
 
     def _parse_step(self, content: str) -> dict[str, Any]:
