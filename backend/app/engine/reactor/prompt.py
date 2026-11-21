@@ -119,8 +119,8 @@ def _render_required_params(schema_cls, max_chars: int = _REQUIRED_MAX_CHARS) ->
 def build_skill_doc(skill) -> str:
     """二层渐进披露（P2-2）：单技能完整说明，随 skill_call 首次返回。
 
-    目录（一层）只保留 name + desc + 纪律 hint + 通用参数；
-    独立参数 schema 与完整字段说明在此层披露，LLM 首调出错时
+    目录（一层）只保留 name + desc + 纪律 hint + 必填参数；
+    完整参数 schema 与字段说明在此层披露，LLM 首调出错时
     可据此立即修正（等价 Claude Code「调用前读 SKILL.md」）。
     """
     lines: list[str] = []
@@ -151,11 +151,13 @@ def _truncate_desc(desc: str, limit: int = _DESC_CATALOG_MAX_CHARS) -> str:
         if len(clause) >= limit:
             return clause[: limit - 1] + "…"
         prefix = text[: match.start()].rstrip("、，,;； ")
-        room = limit - len(clause)
-        prefix = prefix[: max(0, room)].rstrip("、，,;； ")
+        # 预留 1 字给结尾的 `…`，保证结果长度不超过 limit
+        room = max(0, limit - len(clause) - 1)
+        prefix = prefix[:room].rstrip("、，,;； ")
         return (prefix + clause) + "…"
     cut = max(text.rfind("。", 0, limit), text.rfind("；", 0, limit), text.rfind(";", 0, limit))
-    if cut >= 40:
+    # cut 是标点下标，text[:cut+1] 含标点；再追加 `…` 前须确认总长 <= limit
+    if cut >= 40 and cut + 2 <= limit:
         return text[: cut + 1] + "…"
     return text[: limit - 1] + "…"
 

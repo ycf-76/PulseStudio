@@ -62,13 +62,117 @@ async def test_global_fallback_marks_source(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_no_query_returns_category_digest():
+async def test_no_query_returns_category_digest_with_examples():
     pool = [_S("a"), _S("b", category="platform")]
     result = await FindSkillsPrimitive().execute(_skill_pool=pool, _user_id="u1")
     assert result["ok"] is True
     assert "categories" in result
     assert result["categories"]["create"] == 1
     assert result["categories"]["platform"] == 1
+    # examples：每类最多 3 个池内技能名；无池内技能的类别不出现
+    assert result["examples"]["create"] == ["a"]
+    assert result["examples"]["platform"] == ["b"]
+    assert "dev" not in result["examples"]
+
+
+@pytest.mark.asyncio
+async def test_no_query_examples_prefer_category_meta():
+    pool = [_S("z1"), _S("card_xiaohongshu")]
+    result = await FindSkillsPrimitive().execute(_skill_pool=pool, _user_id="u1")
+    examples = result["examples"]["create"]
+    assert examples[0] == "card_xiaohongshu", "CATEGORY_META 代表技能应优先"
+    assert "z1" in examples
+    assert len(examples) <= 3
+
+
+@pytest.mark.asyncio
+async def test_category_only_lists_all_names_with_first_30_descriptions(monkeypatch):
+    monkeypatch.setattr(SkillRegistry, "iter_skill_classes", lambda self, user_id="": [])
+    pool = [
+        _S(f"create_{i:02d}", desc=f"第{i}个技能描述", category="create") for i in range(35)
+    ]
+    result = await FindSkillsPrimitive().execute(
+        category="create", _skill_pool=pool, _user_id="u1"
+    )
+    assert result["ok"] is True
+    assert result["total_matched"] == 35
+    assert len(result["matched"]) == 35
+    assert [m["name"] for m in result["matched"]] == [s.name for s in pool]
+    assert all(m["source"] == "pool" for m in result["matched"])
+    for item in result["matched"][:30]:
+        assert "description" in item
+        assert len(item["description"]) <= 80
+    assert all("description" not in item for item in result["matched"][30:])
+    assert "query" in result["hint"]
+
+
+@pytest.mark.asyncio
+async def test_category_only_sorts_hot_first(monkeypatch):
+    monkeypatch.setattr(SkillRegistry, "iter_skill_classes", lambda self, user_id="": [])
+    hot = _S("zz_hot", category="create")
+    hot.skill_priority = "hot"
+    cold = _S("aa_cold", category="create")
+    cold.skill_priority = "cold"
+    warm = _S("mm_warm", category="create")
+    warm.skill_priority = "warm"
+    result = await FindSkillsPrimitive().execute(
+        category="create", _skill_pool=[cold, hot, warm], _user_id="u1"
+    )
+    assert [m["name"] for m in result["matched"]] == ["zz_hot", "mm_warm", "aa_cold"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_category_returns_empty_not_all_skills(monkeypatch):
+    monkeypatch.setattr(SkillRegistry, "iter_skill_classes", lambda self, user_id="": [])
+    pool = [_S("a"), _S("b", category="platform")]
+    result = await FindSkillsPrimitive().execute(
+        category="not_a_category", _skill_pool=pool, _user_id="u1"
+    )
+    assert result["ok"] is True
+    assert result["matched"] == []
+    assert result["total_matched"] == 0
+    assert "create" in result["hint"]
+    assert "platform" in result["hint"]
+
+
+@pytest.mark.asyncio
+async def test_global_fallback_capped_at_three(monkeypatch):
+    class _GlobalReport(Skill):
+        node_type = "produce"
+        name = "global_report"
+        description = "报表 数据报表"
+        trigger_words = ["报表"]
+
+        async def execute(self, inputs):
+            return {}
+
+    globals_ = []
+    for i in range(8):
+        globals_.append(
+            type(
+                f"GlobalReport{i}",
+                (_GlobalReport,),
+                {"name": f"global_report_{i}"},
+            )
+        )
+    monkeypatch.setattr(SkillRegistry, "iter_skill_classes", lambda self, user_id="": globals_)
+    result = await FindSkillsPrimitive().execute(
+        query="报表", _skill_pool=[], _user_id="u1"
+    )
+    assert 0 < len(result["matched"]) <= 3
+    assert all(m["source"] == "global" for m in result["matched"])
+
+
+@pytest.mark.asyncio
+async def test_no_match_returns_hint(monkeypatch):
+    monkeypatch.setattr(SkillRegistry, "iter_skill_classes", lambda self, user_id="": [])
+    result = await FindSkillsPrimitive().execute(
+        query="绝对不存在的量子能力zzz", _skill_pool=[], _user_id="u1"
+    )
+    assert result["matched"] == []
+    assert result["total_matched"] == 0
+    assert "未命中" in result["hint"]
+    assert "category=" in result["hint"]
 
 
 @pytest.mark.asyncio
@@ -86,10 +190,7 @@ async def test_user_id_passed_to_registry(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_hook_injects_user_without_pool():
-    pool = [_S("a")]
-    ctx = DispatchContext(
-        run_context={}, workflow_id="w", turn_id=None, skill_pool=pool, user_id="u1"
-    )
+    ctx = DispatchContext(run_context={}, workflow_id="w", turn_id=None, user_id="u1")
     _, args = await FindSkillsContextHook().pre_execute("find_skills", {}, ctx)
     assert args["_user_id"] == "u1"
     # 活技能池不能进 tool args（Guardian str(arguments) 膨胀 / HTTP 不可序列化）
@@ -99,12 +200,10 @@ async def test_hook_injects_user_without_pool():
 
 @pytest.mark.asyncio
 async def test_skill_call_args_have_no_pool():
-    pool = [_S(f"skill_{i}") for i in range(80)]
     ctx = DispatchContext(
         run_context={"user_id": "u1"},
         workflow_id="w",
         turn_id=None,
-        skill_pool=pool,
     )
     _, args = await FindSkillsContextHook().pre_execute(
         "skill_call", {"skill": "some_skill", "arguments": {}, "_user_id": "u2"}, ctx
@@ -197,3 +296,40 @@ async def test_dispatch_resets_contextvars_between_sessions(monkeypatch):
     assert [m["name"] for m in r2["matched"]] == ["beta"]
     assert current_skill_pool.get() == []
     assert current_user_id.get() == ""
+
+
+def _real_pool():
+    from app.core.skill_registry import SkillRegistry, ensure_builtin_skills_registered
+
+    ensure_builtin_skills_registered()
+    return [cls() for cls in SkillRegistry.instance().all_skill_classes()]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_real_registry_data_report_hit():
+    result = await FindSkillsPrimitive().execute(
+        query="数据报表", _skill_pool=_real_pool(), _user_id="u1"
+    )
+    names = [m["name"] for m in result["matched"]]
+    assert "data_report" in names[:3], f"data_report 未进前三：{names[:5]}"
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_real_registry_beat_sync_video_hit():
+    result = await FindSkillsPrimitive().execute(
+        query="帮我做音乐卡点视频", _skill_pool=_real_pool(), _user_id="u1"
+    )
+    names = [m["name"] for m in result["matched"]]
+    assert "beat-sync-video" in names[:3], f"beat-sync-video 未进前三：{names[:5]}"
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_real_registry_remove_bg_hit():
+    result = await FindSkillsPrimitive().execute(
+        query="去背景", _skill_pool=_real_pool(), _user_id="u1"
+    )
+    names = [m["name"] for m in result["matched"]]
+    assert "remove-bg" in names[:3], f"remove-bg 未进前三：{names[:5]}"

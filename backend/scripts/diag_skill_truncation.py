@@ -13,7 +13,6 @@ from app.engine.reactor.prompt import (
     build_skill_catalog_section,
     get_reactor_system_prompt,
     _render_required_params,
-    _render_schema_params,
     _DESC_MAX_CHARS,
     _REQUIRED_MAX_CHARS,
 )
@@ -54,7 +53,6 @@ def main():
     # --- 截断统计 ---
     n_desc_trunc = 0
     n_required_cap = 0
-    n_multi_required = 0
     hint_chars = []
     for s in skills:
         desc = (getattr(s, "description", "") or "").strip()
@@ -67,9 +65,16 @@ def main():
             line = _render_required_params(schema)
             if line and len(line) >= _REQUIRED_MAX_CHARS:
                 n_required_cap += 1
-    print(f"[3] description 超 { _DESC_MAX_CHARS } 字被截断的技能数: {n_desc_trunc}")
-    print(f"[4] 必填行触顶 { _REQUIRED_MAX_CHARS } 字(被硬截)的技能数: {n_required_cap}")
-    print(f"[5] usage_hint 总字符: {sum(hint_chars)}, 最长: {max(hint_chars)}, 平均: {sum(hint_chars)//max(1,len(hint_chars))}")
+    print(
+        f"[3] description 超 { _DESC_MAX_CHARS } 字、若作为常驻技能会被截断的技能数: {n_desc_trunc}"
+    )
+    print(
+        f"[4] 必填行触顶 { _REQUIRED_MAX_CHARS } 字、若作为常驻技能会被截顶的技能数: {n_required_cap}"
+    )
+    print(
+        f"[5] usage_hint 总字符: {sum(hint_chars)}, 最长: {max(hint_chars, default=0)}, "
+        f"平均: {sum(hint_chars)//max(1,len(hint_chars))}"
+    )
 
     # --- 必填行硬截的实例 ---
     print("\n[6] 必填行被硬截实例（截断点前后内容）:")

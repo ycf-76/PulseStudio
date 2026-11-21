@@ -12,21 +12,14 @@ import pytest
 from pydantic import BaseModel, Field
 
 from app.engine.reactor.prompt import (
+    _DESC_CATALOG_MAX_CHARS,
     _REQUIRED_MAX_CHARS,
     _render_required_params,
+    _truncate_desc,
     build_skill_catalog,
     build_skill_catalog_section,
     build_skill_doc,
 )
-
-
-class _CommonSchema(BaseModel):
-    """模拟 PromptDrivenSkill 的公共 4 字段 schema。"""
-
-    topic: str = Field(default="", description="选题主题")
-    content: str = Field(default="", description="待检查内容")
-    platform: str = Field(default="", description="目标平台")
-    extra_context: str = Field(default="", description="补充背景")
 
 
 class _UniqueSchema(BaseModel):
@@ -95,6 +88,24 @@ def test_truncation_ends_with_ellipsis_when_cut():
     catalog = build_skill_catalog([_FakeSkill("x1", desc)], core_skill_names=["x1"])
     line = next(l for l in catalog.splitlines() if l.startswith("- x1 —"))
     assert line.endswith("…")
+
+
+@pytest.mark.parametrize(
+    "desc",
+    [
+        # when-to-use 分支：片段前有大量前缀，旧实现会返回 limit + 1
+        "做什么。" + "填充" * 80 + "当用户说去背景、抠图时使用。" + "补充" * 80,
+        # 句读分支：句号恰好落在 limit 前，旧实现 text[:cut+1] + … 超 1 字
+        "句" * 159 + "。" + "尾" * 20,
+        # 无句读硬切分支
+        "超长描述" * 100,
+    ],
+)
+def test_truncate_desc_never_exceeds_limit(desc):
+    out = _truncate_desc(desc)
+    assert len(out) <= _DESC_CATALOG_MAX_CHARS
+    if len(desc) > _DESC_CATALOG_MAX_CHARS:
+        assert out.endswith("…")
 
 
 def test_catalog_contains_every_pool_name():
@@ -189,29 +200,25 @@ def test_section_renders_with_template():
 
 @pytest.mark.integration
 def test_real_registry_catalog_size():
+    from app.agents.registry import ALWAYS_LOAD_SKILLS
     from app.core.skill_registry import SkillRegistry, ensure_builtin_skills_registered
 
     ensure_builtin_skills_registered()
     classes = SkillRegistry.instance().all_skill_classes()
-    core = [
-        "file_read",
-        "file_write",
-        "file_edit",
-        "vl_analyze",
-        "url_collect",
-        "video_transcribe",
-        "feishu_file_ops",
-        "feishu_wiki_doc",
-        "feishu_bitable",
-        "wechat_send_text",
-        "wechat_send_file",
-        "email_send",
-        "skill_create",
-    ]
-    catalog = build_skill_catalog(classes, core_skill_names=core)
+    catalog = build_skill_catalog(classes, core_skill_names=list(ALWAYS_LOAD_SKILLS))
     assert len(classes) > 100
     assert "- find_skills —" not in catalog
     assert len(catalog) < 7000
+
+
+@pytest.mark.integration
+def test_short_video_filtered_catalog_size():
+    """filtered 会话（short_video）技能段 <= 4,500（spec §10 预算）。"""
+    from app.agents.registry import ALWAYS_LOAD_SKILLS, _build_skills
+
+    pool = _build_skills(None, "short_video")
+    catalog = build_skill_catalog(pool, core_skill_names=list(ALWAYS_LOAD_SKILLS))
+    assert len(catalog) <= 4500
 
 
 def test_skill_doc_required_vs_optional_marks():

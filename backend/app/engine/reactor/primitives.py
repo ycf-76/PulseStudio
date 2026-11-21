@@ -564,7 +564,7 @@ class SkillCallPrimitive(Primitive):
         return [
             {
                 "name": r["name"],
-                "description": (getattr(r["skill"], "description", "") or "")[:80],
+                "description": str(getattr(r["skill"], "description", "") or "")[:80],
             }
             for r in matches
         ]
@@ -573,6 +573,8 @@ class SkillCallPrimitive(Primitive):
 _FIND_SKILLS_DESC_MAX = 400
 _FIND_SKILLS_OUTPUT_MAX = 3000
 _FIND_SKILLS_GLOBAL_TOP_K = 3
+# category-only 模式下前 30 条附带的描述上限（spec §4.3：80 字以内）
+_FIND_SKILLS_CATEGORY_DESC_MAX = 80
 
 
 class FindSkillsPrimitive(Primitive):
@@ -587,9 +589,11 @@ class FindSkillsPrimitive(Primitive):
     name = "find_skills"
     description = (
         "按关键词检索可用技能（只读，不执行）。先搜当前会话技能池（source=pool），"
-        "不足时兜底检索全部已注册技能（source=global，最多补 3 条）。"
+        "不足时兜底检索全部已注册技能（source=global，最多补 3 条）；"
+        "top_k 控制返回条数（默认 8，上限 15）。"
         "返回技能名、类别、来源、完整描述、用法提示和必填参数。"
-        "不确定该用哪个技能时先调它；不传 query 时返回各类别技能数量。"
+        "不确定该用哪个技能时先调它；不传 query 时返回各类别数量与代表技能，"
+        "只传 category 时列出该类别全部技能（前 30 个附描述）。"
         "确定目标后用 skill_call 调用。"
     )
     required_permissions = []
@@ -613,6 +617,9 @@ class FindSkillsPrimitive(Primitive):
 
         if not query and not category:
             return self._category_digest(pool)
+        if not query:
+            # 只给 category：返回该类全部技能名（前 30 个附描述），不做 query 检索
+            return self._category_listing(pool, category)
 
         matched: list[dict[str, Any]] = []
         seen: set[str] = set()
@@ -709,21 +716,104 @@ class FindSkillsPrimitive(Primitive):
         return entry
 
     @staticmethod
+    def _category_listing(pool: list[Any], category: str) -> dict[str, Any]:
+        """只给 category：列出该类全部技能名（hot 优先，前 30 个附 80 字描述）。
+
+        spec §4.3：不传 query 但给了 category 时，模型需要一个可扫读的全类清单，
+        而不是 search_skills 的 top_k 截断（那会按名字序返回，丢掉 hot 技能）。
+        """
+        from app.tools.skill_router import (
+            SkillCategory,
+            SkillPriority,
+            infer_category,
+            infer_priority,
+        )
+
+        try:
+            cat = SkillCategory(category)
+        except ValueError:
+            valid = "/".join(c.value for c in SkillCategory)
+            return {
+                "ok": True,
+                "query": "",
+                "category": category,
+                "matched": [],
+                "total_matched": 0,
+                "hint": f"未知类别：{category}。有效值：{valid}。",
+            }
+
+        skills = [s for s in pool if infer_category(s) == cat]
+        order = {SkillPriority.HOT: 0, SkillPriority.WARM: 1, SkillPriority.COLD: 2}
+        skills.sort(
+            key=lambda s: (
+                order.get(infer_priority(s, cat), 9),
+                str(getattr(s, "name", "") or ""),
+            )
+        )
+
+        matched: list[dict[str, Any]] = []
+        for idx, skill in enumerate(skills):
+            entry: dict[str, Any] = {
+                "name": str(getattr(skill, "name", "") or ""),
+                "category": cat.value,
+                "source": "pool",
+            }
+            if idx < 30:
+                desc = str(getattr(skill, "description", "") or "").strip()
+                if len(desc) > _FIND_SKILLS_CATEGORY_DESC_MAX:
+                    desc = desc[: _FIND_SKILLS_CATEGORY_DESC_MAX - 1] + "…"
+                entry["description"] = desc
+            matched.append(entry)
+
+        total = len(matched)
+        return {
+            "ok": True,
+            "query": "",
+            "category": cat.value,
+            "matched": matched,
+            "total_matched": total,
+            "hint": f"已列出全部 {total} 个名称，前 30 个附描述；可用 query 缩小范围。",
+        }
+
+    @staticmethod
     def _category_digest(pool: list[Any]) -> dict[str, Any]:
-        from app.tools.skill_router import SkillCategory, infer_category
+        from app.tools.skill_router import CATEGORY_META, SkillCategory, infer_category
 
         counts = {cat.value: 0 for cat in SkillCategory}
+        names_by_cat: dict[SkillCategory, list[str]] = {}
         for skill in pool:
             cat = infer_category(skill)
             key = getattr(cat, "value", "")
-            if key in counts:
-                counts[key] += 1
+            if key not in counts:
+                continue
+            counts[key] += 1
+            name = str(getattr(skill, "name", "") or "")
+            if name:
+                names_by_cat.setdefault(cat, []).append(name)
+
+        # examples：CATEGORY_META 代表技能 ∩ 当前池，不足 3 个用该类池内技能补足。
+        # 池内无该类技能时不出现该 key（不宣传池外技能）。
+        examples: dict[str, list[str]] = {}
+        for cat in SkillCategory:
+            names = names_by_cat.get(cat) or []
+            if not names:
+                continue
+            name_set = set(names)
+            picked = [n for n in CATEGORY_META[cat].examples if n in name_set]
+            for name in names:
+                if len(picked) >= 3:
+                    break
+                if name not in picked:
+                    picked.append(name)
+            examples[cat.value] = picked[:3]
+
         return {
             "ok": True,
             "categories": counts,
+            "examples": examples,
             "hint": (
-                "未提供 query：以上是当前会话技能池的分类数量。"
-                "用 query 检索具体技能，或用 category 过滤。"
+                "未提供 query：以上是当前会话技能池的分类数量与代表技能。"
+                "用 query 检索具体技能，或用 category 列出该类全部技能。"
             ),
         }
 

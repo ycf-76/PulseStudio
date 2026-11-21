@@ -1610,14 +1610,14 @@ class ReactorSession:
 
     _CONTEXT_SUMMARY_MAX_CHARS = 4000
 
-    # deprecated: 2026-11 起主链路不再调用，仅作回滚参考。
-    # 渐进式披露主链路使用「静态分层目录 + find_skills 按需检索」，不再按
-    # 首轮意图裁剪目录（首轮路由会冻结后续意图，且破坏 prompt 前缀缓存）。
+    # deprecated: 2026-11 起主链路不再调用。此方法仅保留调用形态
+    # （shape-only），并未接回主链路，也不是可用的回滚路径——路由结果会
+    # 冻结后续意图且破坏 prompt 前缀缓存。需要回滚请直接用全量静态目录。
     def _route_system_prompt(self, user_intent: str) -> None:
-        """P1：首轮 run() 时按真实用户意图重建技能目录（触发词路由）。
+        """P1：按触发词路由重建技能目录（shape-only，非主链路、非可用回滚）。
 
         - _skills 保持全集（skill_call 执行侧 / 澄清门 / 分类器都查它），
-          路由只裁剪目录展示（回滚路径，非主链路）
+          路由只裁剪目录展示（仅供形态参考，不代表可回滚上线）
         - 显式传入 system_prompt 的调用方不覆盖；只执行一次（首轮后固定，
           保证多轮对话 system prompt 前缀稳定，利于 LLM 上下文缓存命中）
         - 路由结果为空时不替换（防御性兜底，保留全量目录）
@@ -2345,7 +2345,6 @@ class ReactorSession:
             run_context=getattr(self, "_run_context", {}) or {},
             workflow_id=self.workflow_id or "",
             turn_id=self.turn_id,
-            skill_pool=list(self._skills),
             user_id=str((getattr(self, "_run_context", {}) or {}).get("user_id") or ""),
         )
 
@@ -2595,6 +2594,9 @@ class ReactorSession:
             if cls is not None:
                 return build_skill_doc(cls())
         except Exception:
+            logger.debug(
+                "[reactor] global skill_doc lookup failed for %s", skill_name, exc_info=True
+            )
             return ""
         return ""
 

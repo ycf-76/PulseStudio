@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 logger = logging.getLogger(__name__)
@@ -29,7 +29,6 @@ class DispatchContext:
     run_context: dict[str, Any]
     workflow_id: str
     turn_id: str | None
-    skill_pool: list[Any] = field(default_factory=list)
     user_id: str = ""
 
 
