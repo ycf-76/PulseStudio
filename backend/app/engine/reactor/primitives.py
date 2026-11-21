@@ -543,6 +543,7 @@ class FindSkillsPrimitive(Primitive):
     required_permissions = []
 
     async def execute(self, **kwargs: Any) -> dict[str, Any]:
+        from app.engine.protocol.skill_context import current_skill_pool, current_user_id
         from app.tools.skill_router import search_skills
 
         query = str(kwargs.get("query") or "").strip()
@@ -552,8 +553,11 @@ class FindSkillsPrimitive(Primitive):
         except (TypeError, ValueError):
             top_k = 8
         top_k = max(1, min(15, top_k))
-        pool = list(kwargs.get("_skill_pool") or [])
-        user_id = str(kwargs.get("_user_id") or "")
+        # 权威上下文经 ContextVar 传入（不进 tool args）；kwargs 兜底供单测直调。
+        ctx_pool = current_skill_pool.get()
+        pool = list(ctx_pool) if ctx_pool else list(kwargs.get("_skill_pool") or [])
+        ctx_user_id = current_user_id.get()
+        user_id = ctx_user_id if ctx_user_id else str(kwargs.get("_user_id") or "")
 
         if not query and not category:
             return self._category_digest(pool)

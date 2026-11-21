@@ -30,6 +30,7 @@ from app.engine.protocol.dispatch_hooks import (
     SkillCallUnwrapHook,
 )
 from app.engine.protocol.events import EndedReason
+from app.engine.protocol.skill_context import current_skill_pool, current_user_id
 from app.engine.protocol.transport import InProcessTransport
 from app.engine.reactor.primitives import PRIMITIVES_BY_NAME, Primitive
 from app.engine.reactor.prompt import (
@@ -2530,7 +2531,17 @@ class ReactorSession:
                     inner_args["_observer"] = self.observer
 
         # 超时 / TypeError / 异常 → observation 的转换全部在 transport 内（与旧执行段等价）
-        result = await self._transport.call(name, args)
+        # 技能池/用户身份经 ContextVar 传递（不进 args，避免 Guardian 参数膨胀与
+        # JSON 序列化失败）；只包住真正执行段，提前 return 的澄清/DENY 不受影响。
+        _pool_token = current_skill_pool.set(list(self._skills))
+        _user_token = current_user_id.set(
+            str((getattr(self, "_run_context", {}) or {}).get("user_id") or "")
+        )
+        try:
+            result = await self._transport.call(name, args)
+        finally:
+            current_user_id.reset(_user_token)
+            current_skill_pool.reset(_pool_token)
 
         # P2-2 二层渐进披露：skill_call 首次调用某技能时，返回值附带
         # skill_doc（完整纪律 + 未截断参数说明）。目录（一层）已瘦身，

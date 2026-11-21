@@ -90,10 +90,12 @@ class SkillCallUnwrapHook:
 
 
 class FindSkillsContextHook:
-    """为 find_skills / skill_call 注入技能池与用户上下文。
+    """为 find_skills / skill_call 注入后端权威用户上下文。
 
-    find_skills 需要「当前会话技能池」做池内优先检索，skill_call 需要
-    _user_id 才能解析用户级技能。两者都属于执行前上下文准备，放 pre_execute。
+    技能池是活对象列表，不能进 tool args（Guardian 的 str(arguments) 会膨胀
+    DENY，HttpTransport 也无法序列化）；它经 `_dispatch` 的 ContextVar 传递。
+    这里只做用户身份注入，且对模型自带值**无条件覆盖**——用户隔离以后端
+    会话上下文为准，模型不能在 arguments 里伪造他人的 user_id。
     """
 
     async def pre_clarify(self, name, args, ctx):
@@ -102,10 +104,7 @@ class FindSkillsContextHook:
     async def pre_execute(self, name, args, ctx):
         if name not in ("find_skills", "skill_call"):
             return name, args
-        if not args.get("_skill_pool"):
-            args["_skill_pool"] = ctx.skill_pool
-        if not args.get("_user_id"):
-            args["_user_id"] = ctx.user_id or ctx.run_context.get("user_id", "")
+        args["_user_id"] = ctx.user_id or ctx.run_context.get("user_id", "")
         return name, args
 
 

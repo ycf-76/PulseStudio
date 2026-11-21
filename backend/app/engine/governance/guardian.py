@@ -174,6 +174,12 @@ _DEFAULT_POLICIES: dict[str, GuardianPolicy] = {
         auto_allow=True,
         risk_level="low",
     ),
+    # find_skills：只读检索技能元数据（不执行任何技能），无需确认。
+    "find_skills": GuardianPolicy(
+        tool_name="find_skills",
+        auto_allow=True,
+        risk_level="low",
+    ),
     # ── Skills: search ─────────────────────────────────────────────
     # ── Skills: video production ───────────────────────────────────
     # skill_call：ReAct 循环调用 SkillRegistry 技能的通用入口（P0-1）。
