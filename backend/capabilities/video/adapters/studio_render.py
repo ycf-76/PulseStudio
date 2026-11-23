@@ -196,6 +196,11 @@ def _encode_video(
         "yuv420p",
         "-c:a",
         "aac",
+        # 音频参数统一（44100 立体声）：beat 片段与全片同参数，concat 才能流复制
+        "-ar",
+        "44100",
+        "-ac",
+        "2",
         "-shortest",
         str(out_video),
     ]
