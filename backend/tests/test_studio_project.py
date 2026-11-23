@@ -120,3 +120,78 @@ def test_render_beat_fragment_and_cache_key():
         raise AssertionError("should raise")
     except KeyError:
         pass
+
+
+def _make_fragment(path, color: str, dur: float = 1.0) -> None:
+    """编码参数与 render_beat 产物一致的伪片段（免 Chromium 造 concat/导出夹具）。"""
+    subprocess.run(
+        [
+            resolve_ffmpeg(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color={color}:size=320x568:rate=8:duration={dur}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:duration={dur}",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_concat_export_thumbs():
+    """concat 按 order 流复制；export 版本自增 + 快照落盘；缩略图逐 beat 抽帧。"""
+    from capabilities.video.services.studio_project import (
+        beat_thumbs,
+        concat_beats,
+        export_project,
+    )
+
+    ws, tl = _make_ws_with_timeline("proj_exp1")
+    for bid, color in (("b1", "red"), ("b2", "blue")):
+        _make_fragment(ws["beats"] / f"beat_{bid}.mp4", color)
+    tl = {**tl, "order": ["b2", "b1"]}
+    save_timeline(ws, tl)
+
+    out = concat_beats(ws, tl, ws["exports"] / "tmp.mp4")
+    assert out.is_file()
+    assert abs(probe_duration(str(out)) - 2.0) < 0.1  # 乱序 concat 生效且总时长 = Σ片段
+
+    exp = export_project(ws, tl)
+    assert exp["version"] == 1
+    v1 = ws["exports"] / "v1"
+    assert (v1 / "final.mp4").is_file()
+    snap = json.loads((v1 / "timeline.snapshot.json").read_text(encoding="utf-8"))
+    assert snap["order"] == ["b2", "b1"]
+    assert export_project(ws, tl)["version"] == 2  # 版本自增
+
+    thumbs = beat_thumbs(ws, tl)
+    assert set(thumbs) == {"b1", "b2"} and all(p.is_file() for p in thumbs.values())
+
+
+def test_concat_missing_fragment_skipped_and_export_empty_raises():
+    from capabilities.video.services.studio_project import concat_beats, export_project
+
+    ws, tl = _make_ws_with_timeline("proj_exp2")
+    _make_fragment(ws["beats"] / "beat_b1.mp4", "red")
+    out = concat_beats(ws, tl, ws["exports"] / "tmp.mp4")  # b2 缺片段 → 跳过
+    assert abs(probe_duration(str(out)) - 1.0) < 0.1
+    try:
+        export_project(ws, {**tl, "beats": []})  # 无任何片段 → 报错
+        raise AssertionError("should raise")
+    except RuntimeError:
+        pass

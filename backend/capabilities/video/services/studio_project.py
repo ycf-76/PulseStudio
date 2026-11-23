@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from capabilities.video.adapters.html_to_video import resolve_ffmpeg
+from capabilities.video.adapters.studio_assets import probe_duration
 from capabilities.video.adapters.studio_render import render_scene
 
 # 片段编码音频参数必须全项目统一，concat -c copy 才能流复制无缝
@@ -236,3 +237,126 @@ def render_beat(ws: dict, tl: dict, beat_id: str, force: bool = False) -> Path:
         encoding="utf-8",
     )
     return frag_path
+
+
+def _run_ffmpeg(cmd: list[str]) -> None:
+    """ffmpeg 输出/日志落临时文件再读（Windows 编码安全，与 studio_render 同法）。"""
+    ffmpeg = resolve_ffmpeg()
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg not available (PATH / imageio-ffmpeg / FFMPEG_PATH)")
+    with tempfile.TemporaryDirectory() as td:
+        log = Path(td) / "ffmpeg.log"
+        with open(log, "wb") as f:
+            proc = subprocess.run(
+                [ffmpeg, *cmd],
+                stdout=f,
+                stderr=f,
+                check=False,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+            )
+        text = log.read_text(encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg failed (rc={proc.returncode}): {text[-400:]}")
+
+
+def export_order(tl: dict) -> list[str]:
+    """导出顺序：顶层 order（beat 排序编辑语义）缺省回退 beats 数组顺序。"""
+    ids = [b["id"] for b in tl["beats"] if isinstance(b, dict) and "id" in b]
+    order = tl.get("order")
+    if isinstance(order, list) and order:
+        return [x for x in order if x in ids]
+    return ids
+
+
+def concat_beats(ws: dict, tl: dict, out_path: Path) -> Path:
+    """按导出顺序把已有 beat 片段流复制拼接（-c copy，零重编码）。
+
+    缺失片段的 beat 跳过（预览/导出尽力而为）；全缺失抛 RuntimeError。
+    """
+    fragments = [Path(ws["beats"]) / f"beat_{bid}.mp4" for bid in export_order(tl)]
+    existing = [p for p in fragments if p.is_file()]
+    if not existing:
+        raise RuntimeError("没有任何 beat 片段可拼接（请先重渲 beat）")
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cache_dir = Path(ws[".cache"])
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    # concat demuxer 要求绝对路径单引号转义（路径内单引号翻倍）
+    lines = []
+    for p in existing:
+        safe = str(p.resolve()).replace("'", "'\\''")
+        lines.append(f"file '{safe}'")
+    list_file = cache_dir / "concat.txt"
+    list_file.write_text("\n".join(lines), encoding="utf-8")
+    _run_ffmpeg(
+        [
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(list_file),
+            "-c",
+            "copy",
+            str(out_path),
+        ]
+    )
+    return out_path
+
+
+def export_project(ws: dict, tl: dict) -> dict:
+    """正式导出：exports/v<N>/ 下落时间轴快照 + 按序 concat 成片，返回版本信息。"""
+    exports_dir = Path(ws["exports"])
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    existing = [int(d.name[1:]) for d in exports_dir.glob("v*") if d.name[1:].isdigit()]
+    version = max(existing, default=0) + 1
+    vdir = exports_dir / f"v{version}"
+    vdir.mkdir(parents=True, exist_ok=True)
+    (vdir / "timeline.snapshot.json").write_text(
+        json.dumps(tl, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    final = concat_beats(ws, tl, vdir / "final.mp4")
+    return {
+        "version": version,
+        "video_path": str(final),
+        "snapshot_path": str(vdir / "timeline.snapshot.json"),
+    }
+
+
+def beat_thumbs(ws: dict, tl: dict, cell: int = 96) -> dict[str, Path]:
+    """每个有片段的 beat 从片段中点抽 1 帧缩略图 → beats/beat_<id>.jpg。"""
+    thumbs: dict[str, Path] = {}
+    for beat in tl["beats"]:
+        bid = beat.get("id")
+        frag = Path(ws["beats"]) / f"beat_{bid}.mp4"
+        if not (isinstance(bid, str) and frag.is_file()):
+            continue
+        try:
+            dur = probe_duration(str(frag))
+        except RuntimeError:
+            continue
+        thumb = Path(ws["beats"]) / f"beat_{bid}.jpg"
+        try:
+            _run_ffmpeg(
+                [
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    f"{max(0.0, dur / 2):.3f}",
+                    "-i",
+                    str(frag),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    f"scale={cell}:-2",
+                    str(thumb),
+                ]
+            )
+        except RuntimeError:
+            continue
+        thumbs[bid] = thumb
+    return thumbs
