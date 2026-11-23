@@ -16,8 +16,10 @@ from pathlib import Path
 
 
 class StudioPreviewServer:
-    """把 ws["scene"] 目录静态托管在 http://127.0.0.1:<port>/ 上。
+    """把 workspace 根目录静态托管在 http://127.0.0.1:<port>/ 上。
 
+    编辑期场景按参数化契约 fetch('../analysis/timeline.json') 取字幕/参数/
+    素材路径（G6 零渲染热更）——托管根必须是工作区根而非 scene 目录。
     port=0 时由系统分配实际端口，start() 从 server.server_address 读回。
     """
 
@@ -28,7 +30,7 @@ class StudioPreviewServer:
         if not scene.is_dir():
             raise ValueError(f"场景目录不存在：{scene}")
         # Windows 中文路径：给 http.server 的 directory 传 str 绝对路径
-        self._directory = str(scene.resolve())
+        self._directory = str(scene.resolve().parent)
         self._port = port
         self._httpd = None
         self._thread = None
@@ -43,6 +45,12 @@ class StudioPreviewServer:
         self._thread.start()
         self._base = f"http://127.0.0.1:{self._httpd.server_address[1]}"
         return self._base + "/"
+
+    def scene_url(self) -> str:
+        """场景首页 URL（托管根为工作区根，场景在 scene/ 子路径下）。"""
+        if self._base is None:
+            raise RuntimeError("预览服务未启动")
+        return self._base + "/scene/"
 
     def stop(self) -> None:
         """停服务（幂等：未 start 或已 stop 时调用不炸）。"""
