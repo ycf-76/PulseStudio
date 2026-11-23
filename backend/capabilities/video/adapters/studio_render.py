@@ -54,8 +54,15 @@ def render_scene(
     height: int = 1920,
     audio_path: str | None = None,
     out_video: Path | None = None,
+    time_offset: float = 0.0,
+    inject: dict | None = None,
 ) -> RenderResult:
     """确定性渲染场景 → frame_%06d.png 帧序列（+ 可选混音 mp4）。
+
+    time_offset：第 i 帧调用 seekTo(time_offset + i/fps)——beat 片段渲染时
+    场景仍按全局时间取状态，帧序号从 0 起。
+    inject：非 None 时写入 frames_dir/_inject.json，worker 在首次 seekTo 前
+    evaluate 注入 window.__TIMELINE__（file:// 下 fetch 不可用，只能注入）。
 
     Raises:
         RuntimeError: worker 缺失/超时/失败、帧数不符或 ffmpeg 编码失败。
@@ -76,6 +83,10 @@ def render_scene(
         old.unlink()
     status_file = frames_dir / "_worker_status.json"
     status_file.unlink(missing_ok=True)
+    inject_file = frames_dir / "_inject.json"
+    inject_file.unlink(missing_ok=True)  # 复用目录重渲时清残留，防旧 timeline 污染
+    if inject is not None:
+        inject_file.write_text(json.dumps(inject, ensure_ascii=False), encoding="utf-8")
 
     timeout = _WORKER_LAUNCH_BUDGET + n_frames * _PER_FRAME_BUDGET
     t0 = time.time()
@@ -89,6 +100,7 @@ def render_scene(
             str(height),
             str(duration),
             str(fps),
+            str(time_offset),
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

@@ -88,3 +88,43 @@ def test_render_scene_deterministic_and_mux(tmp_path):
     from capabilities.video.adapters.studio_assets import probe_duration
 
     assert abs(probe_duration(str(r3.video_path)) - 0.5) < 1 / 8 + 0.05  # 音画时长偏差 ≤1帧
+
+
+def test_render_scene_offset_and_inject(tmp_path):
+    """beat 级渲染地基：time_offset 平移 seekTo 时间轴；inject 注入 window.__TIMELINE__。"""
+    from capabilities.video.adapters.studio_render import render_scene
+
+    scene = tmp_path / "scene"
+    scene.mkdir()
+    (scene / "index.html").write_text(
+        '<img id="p" style="position:absolute;left:0;top:0;width:10px;height:10px;background:#f00">'
+        '<script>window.seekTo=(t)=>{document.getElementById("p").style.left=(t*100)+"px";'
+        'document.body.style.background=(window.__TIMELINE__||{}).params?.title??"#ffffff";};'
+        "window.seekTo(0);</script>",
+        encoding="utf-8",
+    )
+    tl = {"params": {"title": "#00ff00"}}
+    r = render_scene(
+        scene / "index.html",
+        tmp_path / "f1",
+        duration=0.5,
+        fps=8,
+        width=320,
+        height=568,
+        time_offset=2.0,
+        inject=tl,
+    )
+    from PIL import Image
+
+    im = Image.open(r.frames_dir / ("frame_%06d.png" % 0))
+    # offset=2：第 0 帧 seekTo(2) → 方块 left=200px，(205,5) 落在方块内
+    assert im.getpixel((205, 5))[0] > 200
+    # 注入值已入画：body 背景被 __TIMELINE__.params.title 染成绿色
+    assert im.getpixel((160, 400))[1] > 200 and im.getpixel((160, 400))[0] < 80
+    # 复用目录重渲：inject 清空后不应残留上次的 _inject.json
+    r2 = render_scene(
+        scene / "index.html", tmp_path / "f1", duration=0.5, fps=8, width=320, height=568
+    )
+    assert not (r2.frames_dir / "_inject.json").exists()
+    im2 = Image.open(r2.frames_dir / ("frame_%06d.png" % 0))
+    assert im2.getpixel((160, 400))[0] > 200  # 背景回到白色（无残留注入）

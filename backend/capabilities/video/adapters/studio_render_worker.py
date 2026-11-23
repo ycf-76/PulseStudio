@@ -23,6 +23,8 @@ from pathlib import Path
 
 def main() -> int:
     scene_html, frames_dir, width, height, duration, fps = sys.argv[1:7]
+    # 第 7 参数：time_offset（旧调用省略 → 0，向后兼容）
+    time_offset = float(sys.argv[7]) if len(sys.argv) > 7 else 0.0
     width, height, duration, fps = int(width), int(height), float(duration), int(fps)
 
     frames_path = Path(frames_dir)
@@ -48,8 +50,17 @@ def main() -> int:
             page.goto(Path(scene_html).resolve().as_uri(), wait_until="load")
             page.wait_for_timeout(300)  # 字体/资产渲染余量
 
+            # 注入当前 timeline（file:// 下 XHR 被 Chromium 禁止，场景只能
+            # 从 window.__TIMELINE__ 取字幕文案/参数/素材路径）
+            inject_file = frames_path / "_inject.json"
+            if inject_file.is_file():
+                page.evaluate(
+                    "(tl) => window.__TIMELINE__ = tl",
+                    json.loads(inject_file.read_text(encoding="utf-8")),
+                )
+
             for i in range(n_frames):
-                t = i / fps
+                t = time_offset + i / fps
                 page.evaluate("(t) => window.seekTo(t)", t)
                 page.screenshot(
                     path=str(frames_path / ("frame_%06d.png" % i)),
