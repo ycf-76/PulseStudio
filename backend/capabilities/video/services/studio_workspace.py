@@ -15,7 +15,7 @@ from pathlib import Path
 
 _STUDIO_ROOT = Path(__file__).resolve().parent.parent.parent.parent / "outputs" / "studio"
 
-_SUBDIRS = ("inputs", "analysis", "scene", "assets", "review", "out")
+_SUBDIRS = ("inputs", "analysis", "scene", "assets", "review", "out", "beats", "exports")
 
 # .cache/：IDE 文件树默认隐藏点目录——抽帧（.cache/frames）与渲染逐帧 PNG
 # （.cache/render）是纯中间产物，不进可见工作区。渲染帧在 run 结束时整体删除。
@@ -168,6 +168,28 @@ def validate_timeline(tl: dict) -> list[str]:
 
     if "triggers" in tl:
         errs.append("顶层 triggers 挂错位置：trigger 应挂在各 beat 的 triggers 字段下")
+
+    # —— 编辑期扩展（全部可选，缺省放行，存量项目不受影响）——
+    if "params" in tl and not isinstance(tl["params"], dict):
+        errs.append(f"params 应为对象(dict)，实际为 {type(tl['params']).__name__}")
+
+    beat_ids = {b["id"] for b in tl.get("beats", []) if isinstance(b, dict) and isinstance(b.get("id"), str)}
+    if "order" in tl:
+        order = tl["order"]
+        if not isinstance(order, list) or not all(isinstance(x, str) for x in order):
+            errs.append(f"order 应为字符串列表，实际为 {type(order).__name__}")
+        elif len(set(order)) != len(order):
+            errs.append("order 存在重复 beat id（导出顺序每 beat 至多一次）")
+        else:
+            unknown = [x for x in order if x not in beat_ids]
+            if unknown:
+                errs.append(f"order 含未知 beat id：{unknown}（须命中 beats[].id）")
+
+    for i, beat in enumerate(tl.get("beats", []) if isinstance(tl.get("beats"), list) else []):
+        if isinstance(beat, dict) and "params" in beat and not isinstance(beat["params"], dict):
+            errs.append(
+                f"beats[{i}].params 应为对象(dict)，实际为 {type(beat['params']).__name__}"
+            )
 
     return errs
 

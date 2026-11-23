@@ -51,6 +51,8 @@ def test_create_workspace_dirs_and_idempotent():
         "frames",
         "review",
         "out",
+        "beats",
+        "exports",
         ".cache",
     }
     for name, p in ws.items():
@@ -211,3 +213,36 @@ def test_validate_never_raises_on_garbage():
     ):
         errs = validate_timeline(garbage)
         assert isinstance(errs, list) and all(isinstance(e, str) for e in errs), garbage
+
+
+def test_workspace_beats_exports_and_params_order(tmp_path):
+    """编辑期扩展：beats/exports 目录 + params/order 校验（全部可选，缺省放行）。"""
+    from capabilities.video.services.studio_workspace import (
+        create_workspace,
+        validate_timeline,
+    )
+
+    ws = create_workspace("ws_edit1")
+    assert ws["beats"].is_dir() and ws["exports"].is_dir()
+    base = {
+        "fps": 30,
+        "duration": 4.0,
+        "canvas": {"w": 1080, "h": 1920},
+        "speech": [{"start": 0.0, "end": 2.0, "text": "你好", "words": []}],
+        "beats": [
+            {"id": "b1", "t_start": 0.0, "t_end": 2.0, "title": "a", "visual_task": "x"},
+            {"id": "b2", "t_start": 2.0, "t_end": 4.0, "title": "b", "visual_task": "y"},
+        ],
+    }
+    # 合法：params 全局/beat 层 dict，order 唯一且命中 beat id（乱序合法——纯导出顺序）
+    assert validate_timeline({**base, "params": {"accent": "#3366ff"}, "order": ["b2", "b1"]}) == []
+    assert validate_timeline({**base, "beats": [{**base["beats"][0], "params": {"k": 1}}, base["beats"][1]]}) == []
+    # 缺省放行（存量项目不受影响）
+    assert validate_timeline(base) == []
+    # 类型错 / order 重复 / order 未知 id / beat.params 非 dict
+    assert validate_timeline({**base, "params": ["x"]})
+    assert validate_timeline({**base, "order": ["b1", "b1"]})
+    assert validate_timeline({**base, "order": ["b9"]})
+    assert validate_timeline({**base, "order": "b1"})
+    bad_beats = {**base, "beats": [{**base["beats"][0], "params": []}, base["beats"][1]]}
+    assert any("beats[0].params" in e for e in validate_timeline(bad_beats))
