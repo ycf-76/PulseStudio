@@ -1409,6 +1409,30 @@ async function resumeGuardianWithFeedback(feedback: string) {
     return true
   }
 }
+// ── 微调成片直落卡（G5 闭环，Task 10）────────────────────
+// 微调抽屉导出成片时主聊天 SSE 流通常已关（回合终态即关流），
+// 后端 media_artifact_ready 只落事件历史进不了前端。面板导出成功后派发
+// 'chat:studio-artifact'，这里把成片直接写进该 studio 项目消息的 agentMeta
+// ——与 MEDIA_ARTIFACT_READY 处理同形：版本条（cutPlanVersions）+ 播放器
+// （mediaArtifacts 兜底）原位出现，零 LLM。
+function onStudioArtifact(e: Event) {
+  const d = (e as CustomEvent).detail || {}
+  const conv = conversations.value.find(c => c.id === d.sessionId)
+  if (!conv || !d.url || !d.filmId) return
+  const target = [...conv.messages]
+    .reverse()
+    .find(m => m.role === 'assistant' && (m.agentMeta as any)?.videoProgress?.film_id === d.filmId)
+  const meta = target?.agentMeta as any
+  if (!meta) return
+  meta.mediaArtifacts = [
+    ...(meta.mediaArtifacts || []),
+    { title: `微调成片 v${d.version}`, kind: 'video', url: d.url },
+  ]
+  meta.cutPlanVersions = [...(meta.cutPlanVersions || []), { version: d.version, assetUrl: d.url }]
+}
+onMounted(() => window.addEventListener('chat:studio-artifact', onStudioArtifact))
+onUnmounted(() => window.removeEventListener('chat:studio-artifact', onStudioArtifact))
+
 const currentMessages = computed(() => {
   const conv = conversations.value.find(c => c.id === activeConvId.value)
   return conv ? conv.messages.filter(m => m.role !== 'system') : []

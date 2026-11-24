@@ -246,6 +246,8 @@ async def _run_render_job(film_id: str, job_id: str, beat_ids: list[str]) -> Non
         tl = load_timeline(ws)
         for bid in beat_ids:
             await asyncio.to_thread(sp.render_beat, ws, tl, bid, True)
+        # 重渲完顺手刷缩略图：beat 横条 thumb_url 有图可显（只抽有片段的 beat）
+        await asyncio.to_thread(sp.beat_thumbs, ws, tl)
         job["status"] = "done"
     except Exception as exc:  # noqa: BLE001 — 任务失败必须可见而非炸掉事件循环
         job["status"] = "error"
@@ -270,6 +272,14 @@ async def post_export(film_id: str, body: ExportIn) -> dict:
     media_artifact_ready 事件回写主聊天流（前端既有渲染链路，零新增）。"""
     ws = _load_ws(film_id)
     tl = load_timeline(ws)
+    # 导出与渲染并发会读到半写 mp4 → 等本项目的渲染任务收尾（最多 30s）
+    for _ in range(120):
+        if not any(
+            j["film_id"] == film_id and j["status"] in {"queued", "running"}
+            for j in _JOBS.values()
+        ):
+            break
+        await asyncio.sleep(0.25)
     result = await asyncio.to_thread(sp.export_project, ws, tl)
     video_url = _to_web(Path(result["video_path"]))
     if body.session_id:
@@ -283,7 +293,11 @@ async def post_export(film_id: str, body: ExportIn) -> dict:
                 "video_url": video_url,
             },
         )
-    return {"version": result["version"], "video_url": video_url}
+    return {
+        "version": result["version"],
+        "video_url": video_url,
+        "skipped": result.get("skipped", []),
+    }
 
 
 @router.post("/projects/{film_id}/preview")

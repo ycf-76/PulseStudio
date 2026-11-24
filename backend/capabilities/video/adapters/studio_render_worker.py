@@ -46,18 +46,19 @@ def main() -> int:
                 viewport={"width": width, "height": height},
                 device_scale_factor=1,
             )
+            # 注入当前 timeline（file:// 下 XHR 被 Chromium 禁止，场景只能
+            # 从 window.__TIMELINE__ 取字幕文案/参数/素材路径）。
+            # 必须 add_init_script 于 goto 之前——契约场景在初始化时一次性
+            # 捕获 `const TL = window.__TIMELINE__ ?? await fetch(...)`，
+            # goto 后再 evaluate 就赶不上脚本初始化，TL 永远为空。
+            inject_file = frames_path / "_inject.json"
+            if inject_file.is_file():
+                tl_json = inject_file.read_text(encoding="utf-8")
+                page.add_init_script(f"window.__TIMELINE__ = {tl_json};")
+
             # 磁盘场景文件走 file:// 打开，场景内相对路径资产才可用
             page.goto(Path(scene_html).resolve().as_uri(), wait_until="load")
             page.wait_for_timeout(300)  # 字体/资产渲染余量
-
-            # 注入当前 timeline（file:// 下 XHR 被 Chromium 禁止，场景只能
-            # 从 window.__TIMELINE__ 取字幕文案/参数/素材路径）
-            inject_file = frames_path / "_inject.json"
-            if inject_file.is_file():
-                page.evaluate(
-                    "(tl) => window.__TIMELINE__ = tl",
-                    json.loads(inject_file.read_text(encoding="utf-8")),
-                )
 
             for i in range(n_frames):
                 t = time_offset + i / fps

@@ -114,7 +114,9 @@ const fragmentSrc = computed(() => {
 
 async function moveBeat(idx: number, dir: -1 | 1) {
   const ord = currentOrder()
-  const id = beats.value[idx]?.id
+  // ↑↓ 绑在 orderedEntries（导出顺序）上，必须按它取 beat id——
+  // 用 beats 数组下标会在 order 与数组序不一致后移错格
+  const id = orderedEntries.value[idx]?.id
   if (!id) return
   const i = ord.indexOf(id)
   const j = i + dir
@@ -280,6 +282,15 @@ async function exportFilm() {
   try {
     const data = await _req('POST', '/export', { session_id: tune.sessionId })
     notice.value = `已导出新版本 v${data.version}，成片将出现在对话中`
+    // 缺段可见：concat 跳过无片段 beat，不许静默出版本
+    const skipped: string[] = Array.isArray(data.skipped) ? data.skipped : []
+    if (skipped.length) notice.value += `（注意：${skipped.length} 段无片段被跳过：${skipped.join('、')}）`
+    // G5 闭环：主聊天 SSE 流在回合结束后通常已关，后端 media_artifact_ready
+    // 大概率进不了前端（只落事件历史）——这里同步派发事件，由 ChatView
+    // 直接把成片写进对应消息的 agentMeta（版本条/播放器原位出现）。
+    window.dispatchEvent(new CustomEvent('chat:studio-artifact', {
+      detail: { sessionId: tune.sessionId, filmId: tune.filmId, url: data.video_url, version: data.version },
+    }))
   } catch (e: any) {
     error.value = e?.message || '导出失败'
   } finally {

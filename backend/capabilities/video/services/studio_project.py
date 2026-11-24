@@ -308,7 +308,11 @@ def concat_beats(ws: dict, tl: dict, out_path: Path) -> Path:
 
 
 def export_project(ws: dict, tl: dict) -> dict:
-    """正式导出：exports/v<N>/ 下落时间轴快照 + 按序 concat 成片，返回版本信息。"""
+    """正式导出：exports/v<N>/ 下落时间轴快照 + 按序 concat 成片，返回版本信息。
+
+    skipped = 导出顺序里没有片段被跳过的 beat id（成片缺段必须在响应里可见，
+    不允许静默出版本）。
+    """
     exports_dir = Path(ws["exports"])
     exports_dir.mkdir(parents=True, exist_ok=True)
     existing = [int(d.name[1:]) for d in exports_dir.glob("v*") if d.name[1:].isdigit()]
@@ -318,11 +322,16 @@ def export_project(ws: dict, tl: dict) -> dict:
     (vdir / "timeline.snapshot.json").write_text(
         json.dumps(tl, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    skipped = [
+        bid for bid in export_order(tl)
+        if not (Path(ws["beats"]) / f"beat_{bid}.mp4").is_file()
+    ]
     final = concat_beats(ws, tl, vdir / "final.mp4")
     return {
         "version": version,
         "video_path": str(final),
         "snapshot_path": str(vdir / "timeline.snapshot.json"),
+        "skipped": skipped,
     }
 
 

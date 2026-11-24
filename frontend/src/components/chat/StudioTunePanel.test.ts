@@ -15,11 +15,10 @@ interface Call { method: string; url: string; body: any }
 let calls: Call[] = []
 let jobsResponses: any[] = []
 let projectStatus = 200
+let projectOrder: string[] | undefined
 
 function projectPayload() {
-  return {
-    film_id: 'f1',
-    timeline: {
+  const tl: any = {
       canvas: { w: 320, h: 180 },
       fps: 12,
       duration: 7,
@@ -33,7 +32,11 @@ function projectPayload() {
         { start: 0, end: 2, text: '第一句' },
         { start: 2.5, end: 4.6, text: '第二句' },
       ],
-    },
+  }
+  if (projectOrder) tl.order = projectOrder
+  return {
+    film_id: 'f1',
+    timeline: tl,
     beats: [
       { id: 'b1', title: '开场', t_start: 0, t_end: 2.4, params: { accent: '#00FF00' }, fragment_url: '/outputs/studio/f1/beats/beat_b1.mp4', thumb_url: '/outputs/studio/f1/beats/beat_b1.jpg', stale: false },
       { id: 'b2', title: '中段', t_start: 2.4, t_end: 4.8, params: {}, fragment_url: null, thumb_url: null, stale: true },
@@ -52,6 +55,7 @@ beforeEach(() => {
   calls = []
   jobsResponses = []
   projectStatus = 200
+  projectOrder = undefined
   closeTune()
   vi.stubGlobal('fetch', vi.fn(async (input: any, init?: any) => {
     const url = String(input)
@@ -150,7 +154,8 @@ describe('StudioTunePanel（微调抽屉编辑器）', () => {
     wrapper.unmount()
   })
 
-  it('导出成片 → POST /export 且 body 携带 session_id', async () => {
+  it('导出成片 → POST /export 且 body 携带 session_id；成功后派发 chat:studio-artifact 落卡事件', async () => {
+    const dispSpy = vi.spyOn(window, 'dispatchEvent')
     const wrapper = await mountPanel()
     await wrapper.find('[data-testid="tune-export"]').trigger('click')
     await flushPromises()
@@ -158,6 +163,23 @@ describe('StudioTunePanel（微调抽屉编辑器）', () => {
     expect(call).toBeTruthy()
     expect(call!.body).toEqual({ session_id: 's1' })
     expect(wrapper.text()).toContain('v2')
+    expect(dispSpy).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat:studio-artifact' }))
+    dispSpy.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('↑↓ 改导出顺序 → POST /order 按显示顺序取格（order 与 beats 数组序不一致也不移错）', async () => {
+    projectOrder = ['b3', 'b1', 'b2']
+    const wrapper = await mountPanel()
+    const cells = wrapper.findAll('[data-testid="tune-beat"]')
+    expect(cells.length).toBe(3)
+    // 第一格是 b3，点「下移」→ order 变 [b1, b3, b2]
+    const btns = cells[0].findAll('button')
+    await btns[1].trigger('click')
+    await flushPromises()
+    const call = calls.find(c => c.method === 'POST' && c.url.endsWith('/order'))
+    expect(call).toBeTruthy()
+    expect(call!.body).toEqual({ order: ['b1', 'b3', 'b2'] })
     wrapper.unmount()
   })
 
