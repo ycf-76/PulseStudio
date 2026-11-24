@@ -8,7 +8,11 @@ from capabilities.video.adapters.studio_assets import probe_duration
 from capabilities.video.services.studio_workspace import create_workspace, save_timeline
 
 
-def _make_ws_with_timeline(film_id: str):
+def _make_ws_with_timeline(film_id: str, tmp_path):
+    """隔离到 tmp：create_workspace 的输出根重定向，测试跨运行幂等。"""
+    import capabilities.video.services.studio_workspace as sw
+
+    sw._STUDIO_ROOT = tmp_path / film_id
     ws = create_workspace(film_id)
     tl = {
         "fps": 8,
@@ -63,21 +67,21 @@ def _make_scene(ws) -> None:
     )
 
 
-def test_load_source_reads_source_json():
+def test_load_source_reads_source_json(tmp_path):
     from capabilities.video.services.studio_project import load_source
 
-    ws, _ = _make_ws_with_timeline("proj_src1")
+    ws, _ = _make_ws_with_timeline("proj_src1", tmp_path)
     src = ws["inputs"] / "src.mp4"
     _make_aac_source(src)
     (ws["analysis"] / "source.json").write_text(json.dumps({"video_path": str(src)}), encoding="utf-8")
     assert load_source(ws) == str(src)
 
 
-def test_render_beat_fragment_and_cache_key():
+def test_render_beat_fragment_and_cache_key(tmp_path):
     """beat 片段：时长精确（ceil 帧数）；缓存键随 params/speech/素材 stat 变化。"""
     from capabilities.video.services.studio_project import beat_cache_key, render_beat
 
-    ws, tl = _make_ws_with_timeline("proj_beat1")
+    ws, tl = _make_ws_with_timeline("proj_beat1", tmp_path)
     _make_scene(ws)
     src = ws["inputs"] / "src.mp4"
     _make_aac_source(src)
@@ -153,7 +157,7 @@ def _make_fragment(path, color: str, dur: float = 1.0) -> None:
     )
 
 
-def test_concat_export_thumbs():
+def test_concat_export_thumbs(tmp_path):
     """concat 按 order 流复制；export 版本自增 + 快照落盘；缩略图逐 beat 抽帧。"""
     from capabilities.video.services.studio_project import (
         beat_thumbs,
@@ -161,7 +165,7 @@ def test_concat_export_thumbs():
         export_project,
     )
 
-    ws, tl = _make_ws_with_timeline("proj_exp1")
+    ws, tl = _make_ws_with_timeline("proj_exp1", tmp_path)
     for bid, color in (("b1", "red"), ("b2", "blue")):
         _make_fragment(ws["beats"] / f"beat_{bid}.mp4", color)
     tl = {**tl, "order": ["b2", "b1"]}
@@ -183,10 +187,10 @@ def test_concat_export_thumbs():
     assert set(thumbs) == {"b1", "b2"} and all(p.is_file() for p in thumbs.values())
 
 
-def test_concat_missing_fragment_skipped_and_export_empty_raises():
+def test_concat_missing_fragment_skipped_and_export_empty_raises(tmp_path):
     from capabilities.video.services.studio_project import concat_beats, export_project
 
-    ws, tl = _make_ws_with_timeline("proj_exp2")
+    ws, tl = _make_ws_with_timeline("proj_exp2", tmp_path)
     _make_fragment(ws["beats"] / "beat_b1.mp4", "red")
     out = concat_beats(ws, tl, ws["exports"] / "tmp.mp4")  # b2 缺片段 → 跳过
     assert abs(probe_duration(str(out)) - 1.0) < 0.1

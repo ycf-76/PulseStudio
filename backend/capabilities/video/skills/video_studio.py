@@ -103,7 +103,7 @@ class VideoStudioSkill(Skill):
     # ── video_pipeline_progress 发射器（仿 talking_head_overlay）────────
     _PROGRESS_TOTAL = _PROGRESS_TOTAL
 
-    def _make_progress_emitter(self, workflow_id: str, turn_id: str) -> Any:
+    def _make_progress_emitter(self, workflow_id: str, turn_id: str, film_id: str = "") -> Any:
         async def _emit(
             step: int, phase: str, label: str, detail: str = "", extra: dict | None = None
         ) -> None:
@@ -117,6 +117,8 @@ class VideoStudioSkill(Skill):
                 "label": label,
                 "detail": detail,
                 "percent": int(step / self._PROGRESS_TOTAL * 100),
+                # film_id 随事件恒透传：前端凭它在成片卡片上挂「微调编辑」入口
+                "film_id": film_id,
             }
             if extra:
                 payload.update(extra)
@@ -131,7 +133,7 @@ class VideoStudioSkill(Skill):
 
         return _emit
 
-    def _make_tool_forwarder(self, workflow_id: str, turn_id: str):
+    def _make_tool_forwarder(self, workflow_id: str, turn_id: str, film_id: str = ""):
         """把 StudioToolLoop 的同步 emit_progress 回调映射为 SSE 进度事件。
 
         返回 (forward, tasks, state)：
@@ -140,7 +142,7 @@ class VideoStudioSkill(Skill):
         - tasks：待 gather 的发射任务（execute 结束前统一 await）；
         - state：{"preview_url": ...}——一经产出随后续每次事件透传。
         """
-        emit = self._make_progress_emitter(workflow_id, turn_id)
+        emit = self._make_progress_emitter(workflow_id, turn_id, film_id)
         tasks: list[asyncio.Task] = []
         state: dict[str, str | None] = {"preview_url": None}
 
@@ -202,9 +204,13 @@ class VideoStudioSkill(Skill):
         film_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:8]}"
         ws = create_workspace(film_id)
         workspace_root = Path(ws["out"]).parent
+        # 落盘音/视频源：编辑期 beat 音轨切片从这里取（studio_project.load_source）
+        (Path(ws["analysis"]) / "source.json").write_text(
+            json.dumps({"video_path": str(video_path)}, ensure_ascii=False), encoding="utf-8"
+        )
 
-        emit = self._make_progress_emitter(workflow_id, turn_id)
-        forward, tasks, state = self._make_tool_forwarder(workflow_id, turn_id)
+        emit = self._make_progress_emitter(workflow_id, turn_id, film_id)
+        forward, tasks, state = self._make_tool_forwarder(workflow_id, turn_id, film_id)
 
         try:
             await emit(
@@ -250,6 +256,7 @@ class VideoStudioSkill(Skill):
                     "success": True,
                     "video_path": result.get("video_path"),
                     "workspace": str(workspace_root),
+                    "film_id": film_id,
                     "review_summary": {
                         "error_count": len(review.get("errors") or []),
                         "errors": review.get("errors") or [],

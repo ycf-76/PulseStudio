@@ -78,7 +78,7 @@ def _install_stubs(monkeypatch, review_result=None):
     def fake_transcribe(audio_path, model_size="small", language=None):
         return [TranscribeSegment(text="你好世界", start=0.0, end=1.0, words=[])]
 
-    def fake_render(scene_html, frames_dir, duration, fps, width, height, audio_path, out_video):
+    def fake_render(scene_html, frames_dir, duration, fps, width, height, audio_path, out_video, *args, **kw):
         Path(out_video).write_bytes(b"fake mp4")
         return SimpleNamespace(count=8, fps=float(fps), elapsed=0.1)
 
@@ -93,6 +93,9 @@ def _install_stubs(monkeypatch, review_result=None):
 
         def start(self):
             return _PREVIEW_URL
+
+        def scene_url(self):
+            return _PREVIEW_URL + "scene/"
 
         def stop(self):
             pass
@@ -159,7 +162,7 @@ async def test_success_path_e2e(monkeypatch, tmp_path):
     assert Path(chunk["workspace"]).is_dir()
     assert chunk["review_summary"]["error_count"] == 0
     assert "loudness" in chunk["review_summary"]
-    assert chunk["preview_url"] == _PREVIEW_URL
+    assert chunk["preview_url"].endswith("/scene/")
     # 打法与 brief 都落入 rules/（agent 经 list_rules/read_rules_file 可读）
     rules = Path(chunk["workspace"]) / "inputs" / "rules"
     assert (rules / "method.md").read_text(encoding="utf-8") == _METHOD_TEXT
@@ -179,7 +182,35 @@ async def test_success_path_e2e(monkeypatch, tmp_path):
     assert all("total" in e and "percent" in e for e in events)
     with_preview = [e for e in events if "preview_url" in e]
     assert with_preview, "preview_url 未透传到任何进度事件"
-    assert all(e["preview_url"] == _PREVIEW_URL for e in with_preview)
+    assert all(e["preview_url"].endswith("/scene/") for e in with_preview)
+
+
+async def test_film_id_carrythrough_and_source_json(monkeypatch, tmp_path):
+    """编辑入口地基：进度事件恒带 film_id；工作区落盘 source.json（音轨切片源）。"""
+    monkeypatch.setattr(sw, "_STUDIO_ROOT", tmp_path)
+    _install_stubs(monkeypatch)
+    events = _install_sse_recorder(monkeypatch)
+    llm = FakeLLM(_SUCCESS_SCRIPT)
+
+    video = _make_video(tmp_path)
+    params = {
+        "video_path": str(video),
+        "method": {"text": _METHOD_TEXT},
+        "llm": llm,
+        "_user_id": "u1",
+        "_workflow_id": "wf-filmid",
+        "_turn_id": "turn-9",
+    }
+    chunks = [c async for c in VideoStudioSkill().execute(params)]
+    chunk = chunks[0]
+
+    assert chunk["success"] is True and chunk["film_id"]
+    assert events, "未发出任何进度事件"
+    assert all(e.get("film_id") == chunk["film_id"] for e in events), events
+    src = json.loads(
+        (Path(chunk["workspace"]) / "analysis" / "source.json").read_text(encoding="utf-8")
+    )
+    assert src["video_path"] == str(video)
 
 
 async def test_fail_path_yields_error_and_fail_phase(monkeypatch, tmp_path):
