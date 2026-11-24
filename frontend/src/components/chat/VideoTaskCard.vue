@@ -84,6 +84,17 @@
           @click="selectVersion(vi)"
         >第 {{ v.version }} 版</button>
       </p>
+      <!-- studio 管线（video_studio）：成片卡挂「微调编辑」入口，
+           打开右侧微调抽屉（ChatView 挂 StudioTunePanel），零 LLM 直改项目 -->
+      <p v-if="studioFilmId" class="vtc-versions">
+        <span class="vtc-dim">编辑</span>
+        <button
+          class="vtc-version"
+          data-testid="tune-entry"
+          title="打开微调编辑面板：调整 beat 顺序、字幕、参数并重新渲染"
+          @click="emit('tune', studioFilmId)"
+        >微调编辑</button>
+      </p>
     </div>
 
     <!-- 已取消 -->
@@ -113,9 +124,13 @@ export type VideoTaskStage = 'plan' | 'progress' | 'done' | 'failed' | 'cancelle
  */
 export function deriveVideoStage(meta: AgentMeta | undefined | null): VideoTaskStage | null {
   if (!meta) return null
-  // videoProgress 被口播（talking_head_overlay）与非口播（auto_short_video）共用，
-  // 只有口播 skill 的进度才算口播状态，避免短视频任务误渲染「AI 口播增强」卡
-  const vp = meta.videoProgress?.skill === 'talking_head_overlay' ? meta.videoProgress : undefined
+  // videoProgress 被口播（talking_head_overlay）、studio（video_studio）与
+  // 非口播（auto_short_video）共用，只有前两者的进度才算口播状态，
+  // 避免短视频任务误渲染「AI 口播增强」卡
+  const skill = meta.videoProgress?.skill
+  const vp = (skill === 'talking_head_overlay' || skill === 'video_studio')
+    ? meta.videoProgress
+    : undefined
   const hasVoiceover =
     !!meta.cutPlan ||
     !!vp ||
@@ -125,6 +140,9 @@ export function deriveVideoStage(meta: AgentMeta | undefined | null): VideoTaskS
   if (meta.cutPlanResolved === 'failed') return 'failed'
   if (meta.cutPlanResolved === 'cancelled') return 'cancelled'
   if (vp && vp.percent < 100) return 'progress'
+  // studio 管线没有 cutPlan 确认环节：percent 到 100 即成片（版本可后到，
+  // media_artifact_ready 先到也不算完成，以渲染收尾为准）
+  if (skill === 'video_studio' && (vp?.percent ?? 0) >= 100) return 'done'
   if (meta.cutPlanResolved === 'confirmed') return 'done'
   if (meta.workflowStatus === 'awaiting_cut_plan_confirmation') return 'plan'
   if (vp) return 'progress'
@@ -144,11 +162,13 @@ const props = defineProps<{
   turnId?: string
 }>()
 
-// 决策事件一律转发给宿主（AssistantMessageCell 的 onCutPlan* 回写 meta）
+// 决策事件一律转发给宿主（AssistantMessageCell 的 onCutPlan* 回写 meta）；
+// tune：studio 成片卡「微调编辑」入口，宿主打开右侧微调抽屉
 const emit = defineEmits<{
   confirmed: [data: any]
   cancelled: []
   revise: [comment: string]
+  tune: [filmId: string]
 }>()
 
 const stage = computed(() => deriveVideoStage(props.meta))
@@ -231,10 +251,18 @@ const versions = computed(() => props.meta.cutPlanVersions || [])
 const selectedIdx = ref<number | null>(null)
 watch(() => props.meta.cutPlanVersions?.length, () => { selectedIdx.value = null })
 const activeVersionIdx = computed(() => selectedIdx.value ?? versions.value.length - 1)
-const activeVideoUrl = computed(() => versions.value[activeVersionIdx.value]?.assetUrl || '')
+// 版本地址优先；版本未回写时兜底 media_artifact_ready 发布的成片直连地址
+const activeVideoUrl = computed(() =>
+  versions.value[activeVersionIdx.value]?.assetUrl ||
+  (props.meta.mediaArtifacts || []).find(m => m.kind === 'video')?.url || ''
+)
 function selectVersion(i: number) {
   selectedIdx.value = i
 }
+
+// ── studio 微调编辑入口 ──
+// 仅 studio 管线（video_studio）带 film_id 的成片卡挂入口；旧项目无 film_id 不挂
+const studioFilmId = computed(() => props.meta.videoProgress?.film_id || '')
 
 // ── 内嵌方案卡的本轮决策回执 ──
 // 方案卡 POST 成功后自身退场，到 SSE 把 meta 状态翻转之间的占位提示；

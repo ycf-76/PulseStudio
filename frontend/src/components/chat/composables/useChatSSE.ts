@@ -1342,6 +1342,7 @@ function pushStreamDelta(msg: ChatMessage, delta: string) {
                     detail: payload.detail || '',
                     percent: payload.percent,
                     preview_url: payload.preview_url,
+                    film_id: payload.film_id,
                 }
                 const vpLabel = payload.label || '视频生成中'
                 _trans('running', vpLabel)

@@ -87,4 +87,55 @@ describe('deriveVideoStage（VideoTaskCard 四阶段推导）', () => {
       videoProgress: { skill: 'talking_head_overlay', percent: 100 },
     }))).toBe('plan')
   })
+
+  // ── studio 口播管线（video_studio）也可出卡并挂「微调编辑」入口 ──
+
+  it('video_studio 进度中（percent<100）→ progress 出卡', () => {
+    expect(deriveVideoStage(meta({
+      videoProgress: { skill: 'video_studio', percent: 60, film_id: 'f1' },
+    }))).toBe('progress')
+  })
+
+  it('video_studio percent>=100 → done（有 film_id 即可微调，版本可后到）', () => {
+    expect(deriveVideoStage(meta({
+      videoProgress: { skill: 'video_studio', percent: 100, film_id: 'f1' },
+    }))).toBe('done')
+    expect(deriveVideoStage(meta({
+      videoProgress: { skill: 'video_studio', percent: 100, film_id: 'f1' },
+      mediaArtifacts: [{ kind: 'video', url: '/outputs/studio/f1/exports/v1/final.mp4' }],
+    }))).toBe('done')
+  })
+
+  it('video_studio 未完成时 mediaArtifacts 先到 → 仍 progress（渲染收尾为准）', () => {
+    expect(deriveVideoStage(meta({
+      videoProgress: { skill: 'video_studio', percent: 80, film_id: 'f1' },
+      mediaArtifacts: [{ kind: 'video', url: '/outputs/x.mp4' }],
+    }))).toBe('progress')
+  })
+
+  it('studio 成片卡挂「微调编辑」入口，点击 emit tune(filmId)', async () => {
+    const { mount } = await import('@vue/test-utils')
+    const Mod = await import('./VideoTaskCard.vue')
+    const VideoTaskCardComp = Mod.default
+    const wrapper = mount(VideoTaskCardComp, {
+      props: {
+        meta: {
+          videoProgress: { skill: 'video_studio', percent: 100, film_id: 'f_studio9' },
+        } as AgentMeta,
+        sessionId: 's1',
+      },
+    })
+    const link = wrapper.find('[data-testid="tune-entry"]')
+    expect(link.exists()).toBe(true)
+    await link.trigger('click')
+    expect(wrapper.emitted('tune')).toEqual([['f_studio9']])
+    // 无 film_id（旧项目）不挂入口
+    const wrapper2 = mount(VideoTaskCardComp, {
+      props: {
+        meta: { videoProgress: { skill: 'video_studio', percent: 100 } } as AgentMeta,
+        sessionId: 's1',
+      },
+    })
+    expect(wrapper2.find('[data-testid="tune-entry"]').exists()).toBe(false)
+  })
 })

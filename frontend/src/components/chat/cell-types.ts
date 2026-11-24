@@ -106,6 +106,8 @@ export interface VideoPipelineProgress {
   detail?: string
   percent: number
   preview_url?: string
+  /** studio 管线项目 id（video_studio 发射）：成片卡据此挂「微调编辑」入口 */
+  film_id?: string
 }
 
 export interface AgentMeta {
