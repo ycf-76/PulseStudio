@@ -63,6 +63,7 @@ from app.api.routers import (
     side_session,
     skills,
     sse,
+    studio_projects,
     topic_pool,
     video_assets,
     workflows,
@@ -728,6 +729,7 @@ app.include_router(skills.router)
 app.include_router(agents.router)
 app.include_router(assets.router)
 app.include_router(video_assets.router)
+app.include_router(studio_projects.router)
 app.include_router(proxy.router)
 app.include_router(topic_pool.router)
 app.include_router(memory.router)
