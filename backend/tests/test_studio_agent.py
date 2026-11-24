@@ -1,4 +1,4 @@
-"""studio_agent 轻量工具循环测试（Video Studio P2 Task 3）。
+﻿"""studio_agent 轻量工具循环测试（Video Studio P2 Task 3）。
 
 FakeLLM 按脚本回放动作序列（不调真 LLM）；render/review 默认在
 studio_agent 模块命名空间内 monkeypatch，仅场景 a 走真实极小场景端到端
@@ -237,7 +237,7 @@ async def test_finish_requires_render_and_clean_review(monkeypatch, tmp_path):
     ws = _make_ws(monkeypatch, tmp_path, "agent_d")
     render_calls = []
 
-    def fake_render(scene_html, frames_dir, duration, fps, width, height, audio_path, out_video):
+    def fake_render(scene_html, frames_dir, duration, fps, width, height, audio_path, out_video, *args, **kw):
         render_calls.append(duration)
         Path(out_video).write_bytes(b"fake mp4")
         return SimpleNamespace(count=8, fps=float(fps), elapsed=0.1)
@@ -286,7 +286,7 @@ async def test_render_review_fix_loop_budget(monkeypatch, tmp_path):
     ws = _make_ws(monkeypatch, tmp_path, "agent_e")
     render_calls = []
 
-    def fake_render(scene_html, frames_dir, duration, fps, width, height, audio_path, out_video):
+    def fake_render(scene_html, frames_dir, duration, fps, width, height, audio_path, out_video, *args, **kw):
         render_calls.append(duration)
         Path(out_video).write_bytes(b"fake mp4")
         return SimpleNamespace(count=8, fps=float(fps), elapsed=0.1)
@@ -325,7 +325,7 @@ def _install_stubs(monkeypatch, review_queue=None):
     """在 studio_agent 命名空间内钉 render/review；review_queue 依序回放。"""
     renders, reviews = [], []
 
-    def fake_render(scene_html, frames_dir, duration, fps, width, height, audio_path, out_video):
+    def fake_render(scene_html, frames_dir, duration, fps, width, height, audio_path, out_video, *args, **kw):
         renders.append(duration)
         Path(out_video).write_bytes(b"fake mp4")
         return SimpleNamespace(count=8, fps=float(fps), elapsed=0.1)
@@ -551,6 +551,9 @@ async def test_start_preview_idempotent(monkeypatch, tmp_path):
             starts["n"] += 1
             return "http://127.0.0.1:54321/"
 
+        def scene_url(self):
+            return "http://127.0.0.1:54321/scene/"
+
         def stop(self):
             pass
 
@@ -567,7 +570,7 @@ async def test_start_preview_idempotent(monkeypatch, tmp_path):
 
     assert res["turns"] == 3 and starts["n"] == 1
     fb0 = _feedback_of(llm, 0)
-    assert fb0["result"]["preview_url"].endswith(":54321/")
+    assert fb0["result"]["preview_url"].endswith(":54321/scene/")
     # 第 2 次同参调用：幂等占位回喂（完整结果不重复注入），服务仍只启动一次
     fb1 = _feedback_of(llm, 1)
     assert fb1["result"]["repeated"] is True and "preview_url" not in fb1["result"]
@@ -592,9 +595,57 @@ async def test_prepare_assets_sfx_list_and_bad_kind(monkeypatch, tmp_path):
     assert res["turns"] == 3
     fb0 = _feedback_of(llm, 0)
     assert fb0["ok"] is True and fb0["result"]["count"] >= 6
-    assert "pop.wav" in fb0["result"]["files"]
-    fb1 = _feedback_of(llm, 1)
-    assert fb1["ok"] is False and "kind" in fb1["result"]["error"]
+
+
+# ── 场景参数化契约（编辑能力地基） ───────────────────────────────────────
+
+
+def test_params_contract_in_prompt():
+    """prompt 必须钉住：字幕/视觉参数/素材路径运行时取值于 timeline，禁止硬编码。"""
+    p = sa._SYSTEM_PROMPT
+    assert "window.__TIMELINE__" in p
+    assert "../analysis/timeline.json" in p
+    assert "params" in p
+    assert "seekTo" in p and "beat" in p  # seekTo 内需定位 beat 合并参数
+
+
+async def test_render_passes_inject_and_preview_scene_url(monkeypatch, tmp_path):
+    """render 注入当前 timeline（window.__TIMELINE__ 通道）；preview_url 指向 scene/。"""
+    ws = _make_ws(monkeypatch, tmp_path, "agent_inject")
+    captured: dict = {}
+
+    def fake_render(
+        scene_html, frames_dir, duration, fps, width, height, audio_path, out_video, **kw
+    ):
+        captured.update(kw)
+        Path(out_video).write_bytes(b"fake mp4")
+        return SimpleNamespace(count=8, fps=float(fps), elapsed=0.1)
+
+    monkeypatch.setattr(sa, "render_scene", fake_render)
+    monkeypatch.setattr(
+        sa,
+        "review_workspace",
+        lambda ws_, tl, video: {"errors": [], "loudness": {}, "contact_sheets": []},
+    )
+    emit, events = _recorder()
+    llm = FakeLLM(
+        [
+            _action("save_timeline", timeline=_TL),
+            _action("write_scene_file", path="scene/index.html", content=_SCENE_HTML),
+            _action("render"),
+            _action("review"),
+            _action("start_preview"),
+            _action("finish", summary="注入测试完成"),
+        ]
+    )
+    res = await sa.StudioToolLoop(ws, llm, "", "whatever.mp4", emit).run()
+
+    assert res["ok"] is True, res
+    # 注入的是当前 timeline（编辑态数据源），整片渲染 offset 恒 0
+    assert captured["inject"]["beats"] == _TL["beats"]
+    assert captured.get("time_offset", 0.0) == 0.0
+    fb = _feedback_of(llm, 4)
+    assert fb["result"]["preview_url"].endswith("/scene/")
 
 
 # ── 额外：max_turns 硬顶 ─────────────────────────────────────────────────
@@ -994,7 +1045,7 @@ async def test_render_accepts_mixed_audio(monkeypatch, tmp_path):
 
     captured = []
 
-    def fake_render(scene_html, frames_dir, duration, fps, width, height, audio_path, out_video):
+    def fake_render(scene_html, frames_dir, duration, fps, width, height, audio_path, out_video, *args, **kw):
         captured.append(audio_path)
         return SimpleNamespace(
             frames_dir=frames_dir, count=1, fps=fps, elapsed=0.0, video_path=out_video

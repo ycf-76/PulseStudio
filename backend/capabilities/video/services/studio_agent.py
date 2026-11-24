@@ -163,6 +163,21 @@ scene/index.html 必须定义全局函数 window.seekTo(t)：给定秒数 t，�
 渲染器逐帧调用它取帧。画面只允许由 t 决定：禁止 Math.random / Date / 真实时钟参与
 画面状态；初始加载时自行调用一次 window.seekTo(0)。场景引用的资产放在 scene/ 下用相对路径。
 
+# 参数化契约（编辑能力地基，硬要求）
+timeline 数据是唯一事实源，场景运行时取值，禁止硬编码：
+  - 取值通道：渲染器把当前 timeline 注入 window.__TIMELINE__（file:// 下 fetch
+    不可用，必须用它）；实时预览（http）场景可自行
+    fetch('../analysis/timeline.json') 兜底：
+    const TL = window.__TIMELINE__ ?? await (await fetch('../analysis/timeline.json')).json();
+  - timeline 顶层 params = 全局视觉参数（品牌色/字号/间距/动效时长等）；
+    每个 beat 可选 params 字段覆盖全局值。seekTo(t) 内先定位 t 所在 beat，
+    参数取值 = {...顶层 params, ...该 beat.params}（beat 覆盖全局）。
+  - 字幕文案必须取值于 TL.speech（按 t 找当前段），不得把字幕文本写死在场景代码。
+  - 素材引用（../assets/...、../.cache/frames/...）写进对应 params 字段，
+    用户可后台替换素材：params 里的路径字段是素材唯一引用源。
+  - 颜色/字号/位置/动效时长等一切视觉参数都从 params 取值；params 里没有的
+    参数可自行落入顶层 params（save_timeline 时一并落盘），同样禁止写死。
+
 # 纪律
 - 先分阶段读打法（list_rules → read_rules_file 逐文件读），再动手。
 - 语言纪律：场景内所有文字的语言/字形必须与转写文本（analysis/speech.json）一致，
@@ -1276,6 +1291,8 @@ class StudioToolLoop:
                 int(tl["canvas"]["h"]),
                 audio_path,
                 out_video,
+                time_offset=0.0,  # 整片渲染恒 0；beat 片段渲染走 studio_project
+                inject=tl,  # 场景经 window.__TIMELINE__ 取字幕/参数/素材路径
             )
         except Exception as exc:
             return (
@@ -1330,7 +1347,8 @@ class StudioToolLoop:
             )
         try:
             server = StudioPreviewServer(self._ws)
-            url = await asyncio.to_thread(server.start)
+            await asyncio.to_thread(server.start)
+            url = server.scene_url()  # 预览根=工作区根，场景首页在 scene/ 下
         except Exception as exc:
             return False, {"error": f"预览服务启动失败: {exc}"}, {}
         self._preview_server = server
