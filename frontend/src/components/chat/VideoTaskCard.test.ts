@@ -102,14 +102,14 @@ describe('deriveVideoStage（VideoTaskCard 四阶段推导）', () => {
     }))).toBe('done')
     expect(deriveVideoStage(meta({
       videoProgress: { skill: 'video_studio', percent: 100, film_id: 'f1' },
-      mediaArtifacts: [{ kind: 'video', url: '/outputs/studio/f1/exports/v1/final.mp4' }],
+      mediaArtifacts: [{ title: '成片', kind: 'video', url: '/outputs/studio/f1/exports/v1/final.mp4' }],
     }))).toBe('done')
   })
 
   it('video_studio 未完成时 mediaArtifacts 先到 → 仍 progress（渲染收尾为准）', () => {
     expect(deriveVideoStage(meta({
       videoProgress: { skill: 'video_studio', percent: 80, film_id: 'f1' },
-      mediaArtifacts: [{ kind: 'video', url: '/outputs/x.mp4' }],
+      mediaArtifacts: [{ title: '成片', kind: 'video', url: '/outputs/x.mp4' }],
     }))).toBe('progress')
   })
 

@@ -120,6 +120,7 @@
       @confirmed="onCutPlanConfirmed"
       @cancelled="onCutPlanCancelled"
       @revise="(comment: string) => onCutPlanRevise(msg, comment)"
+      @tune="(filmId: string) => openTune(filmId, sseSessionId)"
     />
 
 
@@ -300,6 +301,7 @@ import ThinkActivityIndicator from './ThinkActivityIndicator.vue'
 import ChatStoryboardConfirmCard from './ChatStoryboardConfirmCard.vue'
 import ChatGuardianConfirmCard from './ChatGuardianConfirmCard.vue'
 import VideoTaskCard, { deriveVideoStage } from './VideoTaskCard.vue'
+import { openTune } from './useStudioTune'
 
 // 异步组件（进度卡 / 卡片草稿）——模板使用，缺失会导致 Vue 解析失败不渲染
 const AgentProgressCard = defineAsyncComponent(() => import('./AgentProgressCard.vue'))

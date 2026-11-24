@@ -127,6 +127,10 @@
       @brought-back="onBroughtBack"
     />
 
+    <!-- 微调编辑抽屉（AI 口播 studio 项目，Task 10）：常驻挂载，
+         VideoTaskCard「微调编辑」入口 openTune 后在此打开；自身 v-if 控制 -->
+    <StudioTunePanel />
+
     <!-- 滚动主体 -->
     <div
       class="rl-scroll-body"
@@ -836,6 +840,8 @@ const ctxStore = useChatContextStore()
 // 2026-11-03 改版：面板本身即迷你对话窗（面板内直接聊 + 内联历史），
 // 不再切换整个聊天区到侧会话，openSideSession/backToMain/徽标条已废弃。
 const SideSessionPanel = defineAsyncComponent(() => import('./SideSessionPanel.vue'))
+// 微调编辑抽屉（Task 10）：异步组件按需加载，openTune 驱动显隐
+const StudioTunePanel = defineAsyncComponent(() => import('./StudioTunePanel.vue'))
 const sideSessionStore = useSideSessionStore()
 const sidePanelOpen = ref(false)
 
