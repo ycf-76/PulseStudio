@@ -911,16 +911,47 @@ def _build_layers_cmd(
     page_tags: list[str] = []
     for i, layers in enumerate(pages):
         base: str | None = None
+        e_i = e[i]
         for j, ly in enumerate(layers):
             t0v, dur, y0 = float(ly["t0"]), float(ly["dur"]), int(ly["y0"])
+            x0 = int(ly.get("x", 0))
+            ly_type = str(ly.get("type", "enter"))
             # 层 t0 = 页内相对时刻 — xfade 把第二输入重基到 offset，
             # 输入 PTS 0-based 即页内时间，st=t0v 即页内入场（live20
             # 探针实证：锚定 page_start 反而迟到 page_start，且短页
             # e_i < tg 时 fade 永不触发 → 整页无字）。
+            # v2：短页 clamp — tg+dur 超出页长时收缩 tg，保证元素
+            # 在页末前完整入场（Review Focus 1）。
             tg = t0v
+            if dur > 0 and tg + dur > e_i:
+                tg = max(0.0, e_i - dur)
             is_bg = t0v == 0.0 and dur == 0.0 and y0 == 0
             if is_bg:
                 parts.append(f"[{g}:v]{pre}[ly{g}]")
+            elif ly_type == "wipe-h":
+                # 水平揭示：crop 宽度随 t 生长（左→右擦出）
+                parts.append(
+                    f"[{g}:v]format=rgba,setsar=1,fps={fps},"
+                    f"crop=w='iw*min(1\\,(t-{tg:.2f})/{dur:.2f})':h=ih:x=0:y=0"
+                    f"[ly{g}]"
+                )
+            elif ly_type == "wipe-v":
+                # 垂直揭示：crop 高度随 t 生长，窗口锚底（自底向上）
+                parts.append(
+                    f"[{g}:v]format=rgba,setsar=1,fps={fps},"
+                    f"crop=w=iw:h='ih*min(1\\,(t-{tg:.2f})/{dur:.2f})'"
+                    f":x=0:y='ih-ih*min(1\\,(t-{tg:.2f})/{dur:.2f})'"
+                    f"[ly{g}]"
+                )
+            elif ly_type == "count":
+                # N6 同构：帧序列已含透明前导（t<t0 全透明），无需 enable
+                parts.append(f"[{g}:v]format=rgba,setsar=1,fps={fps}[ly{g}]")
+            elif ly_type == "component":
+                # MP4 片段延迟起播 + 门控（末帧 eof_action=repeat 常驻）
+                parts.append(
+                    f"[{g}:v]setpts=PTS+{tg:.2f}/TB,format=rgba,setsar=1,"
+                    f"fps={fps}[ly{g}]"
+                )
             else:
                 parts.append(
                     f"[{g}:v]format=rgba,setsar=1,fps={fps},"
@@ -930,9 +961,22 @@ def _build_layers_cmd(
                 base = f"ly{g}"
             else:
                 out = f"pg{i}" if j == len(layers) - 1 else f"ov{i}_{j}"
-                parts.append(
-                    f"[{base}][ly{g}]overlay=0:" f"'{y0}*max(0,1-(t-{tg:.2f})/{dur:.2f})'[{out}]"
-                )
+                if ly_type in ("wipe-h", "wipe-v", "count", "component"):
+                    # 揭示/计数/组件层：x,y0 为静态锚点（无滑落表达式）
+                    parts.append(
+                        f"[{base}][ly{g}]overlay={x0}:{y0}"
+                        + (
+                            f":enable='gte(t\\,{tg:.2f})'"
+                            if ly_type == "component"
+                            else ""
+                        )
+                        + f"[{out}]"
+                    )
+                else:
+                    parts.append(
+                        f"[{base}][ly{g}]overlay={x0}:"
+                        f"'{y0}*max(0,1-(t-{tg:.2f})/{dur:.2f})'[{out}]"
+                    )
                 base = out
             g += 1
         if base is None:
@@ -956,7 +1000,20 @@ def _build_layers_cmd(
     cmd = ["ffmpeg", "-y"]
     for layers, ei in zip(pages, e):
         for ly in layers:
-            cmd += ["-loop", "1", "-t", f"{ei:.2f}", "-i", str(ly["png"])]
+            ly_type = str(ly.get("type", "enter"))
+            if ly_type == "count":
+                # 帧序列输入（f_%04d.png，帧率=fps，时长=页 e_i）
+                frames_dir = Path(ly["frames_dir"])
+                cmd += [
+                    "-framerate", str(fps),
+                    "-t", f"{ei:.2f}",
+                    "-i", (frames_dir / "f_%04d.png").as_posix(),
+                ]
+            elif ly_type == "component":
+                # 组件片段输入（无 -loop；setpts 延迟起播）
+                cmd += ["-i", str(ly["clip"])]
+            else:
+                cmd += ["-loop", "1", "-t", f"{ei:.2f}", "-i", str(ly["png"])]
     cmd += [
         "-filter_complex",
         fc,
