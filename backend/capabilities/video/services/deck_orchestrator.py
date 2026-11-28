@@ -307,6 +307,149 @@ def _slide_layers_plan(slide: dict[str, Any]) -> list[dict[str, Any]]:
     return layers
 
 
+# ── 知识点动态演示：结构化块动画规划（v2，设计文档 2026-11-28）──
+
+# 结构化块类型 → 缺省动画类型（LLM 显式 anim 覆盖推断，how-2）
+_ANIM_INFER = {
+    "chart-bar": "wipe-v",
+    "chart-line": "wipe-h",
+    "metric": "count",
+}
+
+# anim_cfg 合成默认值 — enter_dur/stagger 对齐 v1 常量（向后兼容基线，
+# 台账 Ruling：normal 与 v1 逐字节一致）
+_ANIM_CFG_DEFAULTS = {
+    "preset": "normal",
+    "enter_dur": _LAYER_FADE,
+    "stagger": _LAYER_STAGGER,
+    "wipe_dur": 1.2,
+    "count_dur": 1.5,
+}
+
+
+def _slide_anim_cfg(anim_cfg: dict[str, Any] | None) -> dict[str, float]:
+    cfg = dict(_ANIM_CFG_DEFAULTS)
+    cfg.update(anim_cfg or {})
+    return cfg
+
+
+def _slide_layers_plan_v2(
+    slide: dict[str, Any],
+    anim_cfg: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """知识点动态演示：结构化块动画层计划（纯函数，零 LLM）。
+
+    无 blocks 的旧 slides → 与 v1 完全一致（anim_cfg 全局应用 enter/stagger，
+    normal 档即 v1 常量 → 旧路径逐字节回归）。blocks 存在时追加块层：
+    chart → 单整块层（bar=wipe-v/line=wipe-h，LLM anim 覆盖）；
+    flow → 逐节点 enter 层（x/y 锚点 + 可选 say_at）+ 连线 wipe-h 层；
+    metric → count 层（value/unit/decimals 随层携带，渲染期出帧序列）。
+    元素级 L3 覆盖：块内 dur 覆盖 preset 时长（how-11 L3）。
+    层契约 v2：{name, t0, dur, y0, x, type, ...}。
+    """
+    cfg = _slide_anim_cfg(anim_cfg)
+    fade, stagger = float(cfg["enter_dur"]), float(cfg["stagger"])
+    blocks = slide.get("blocks") or {}
+    if not blocks:
+        if slide.get("slide_type") not in (None, "points"):
+            return [{"name": "page", "t0": 0.0, "dur": 0.0, "y0": 0}]
+        layers = [
+            {"name": "bg", "t0": 0.0, "dur": 0.0, "y0": 0},
+            {"name": "head", "t0": 0.10, "dur": fade, "y0": _LAYER_SHIFT},
+        ]
+        for k in range(len(slide.get("bullets") or [])):
+            layers.append(
+                {
+                    "name": f"b{k}",
+                    "t0": 0.45 + k * stagger,
+                    "dur": fade,
+                    "y0": _LAYER_SHIFT,
+                }
+            )
+        return layers
+
+    # blocks 页：v1 基底（bg/head/要点）+ 块层（按 cfg 节奏续接 stagger）
+    layers = [
+        {"name": "bg", "t0": 0.0, "dur": 0.0, "y0": 0},
+        {"name": "head", "t0": 0.10, "dur": fade, "y0": _LAYER_SHIFT},
+    ]
+    n_bullets = len(slide.get("bullets") or [])
+    for k in range(n_bullets):
+        layers.append(
+            {
+                "name": f"b{k}",
+                "t0": 0.45 + k * stagger,
+                "dur": fade,
+                "y0": _LAYER_SHIFT,
+            }
+        )
+    base_t0 = 0.45 + n_bullets * stagger
+
+    if "chart" in blocks:
+        ch = dict(blocks["chart"])
+        kind = str(ch.get("kind", "bar"))
+        typ = str(ch.get("anim") or _ANIM_INFER.get(f"chart-{kind}", "wipe-h"))
+        layers.append(
+            {
+                "name": "chart",
+                "t0": base_t0,
+                "dur": float(ch.get("dur") or cfg["wipe_dur"]),
+                "y0": 0,
+                "x": 0,
+                "type": typ,
+                **({"say_at": ch["say_at"]} if ch.get("say_at") is not None else {}),
+            }
+        )
+
+    if "flow" in blocks:
+        fl = dict(blocks["flow"])
+        steps = list(fl.get("steps") or [])
+        for k, s in enumerate(steps):
+            ly: dict[str, Any] = {
+                "name": f"flow_node{k}",
+                "t0": base_t0 + k * stagger,
+                "dur": fade,
+                "y0": _LAYER_SHIFT,
+                "x": 0,
+                "y": 0,
+                "type": "enter",
+            }
+            if s.get("say_at") is not None:
+                ly["say_at"] = s["say_at"]
+            layers.append(ly)
+        edges = list(fl.get("connectors") or [])
+        edge_t0 = base_t0 + len(steps) * stagger
+        for k in range(len(edges)):
+            layers.append(
+                {
+                    "name": f"flow_edge{k}",
+                    "t0": edge_t0 + k * stagger,
+                    "dur": float(cfg["wipe_dur"]),
+                    "y0": 0,
+                    "x": 0,
+                    "type": "wipe-h",
+                }
+            )
+
+    if "metric" in blocks:
+        mt = dict(blocks["metric"])
+        layers.append(
+            {
+                "name": "metric",
+                "t0": base_t0,
+                "dur": float(mt.get("dur") or cfg["count_dur"]),
+                "y0": 0,
+                "x": 0,
+                "type": "count",
+                "value": mt.get("value"),
+                "unit": str(mt.get("unit") or ""),
+                "decimals": int(mt.get("decimals") or 0),
+                **({"say_at": mt["say_at"]} if mt.get("say_at") is not None else {}),
+            }
+        )
+    return layers
+
+
 def _typewriter_plan(slide: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
     """N6：打字机调度（纯函数）。
 
@@ -399,6 +542,9 @@ def _slide_html(
     only_layer: str | None = None,
     typewriter: bool = False,
     tw_cps: float | None = None,
+    blocks: dict[str, Any] | None = None,
+    page_w: int = 1080,
+    page_h: int = 1920,
 ) -> str:
     """确定性幻灯片模板 — 竖版 9:16，四页型（10.24-B 内容丰富度）。
 
@@ -432,8 +578,18 @@ def _slide_html(
     b_sel = -1
     if only_layer and only_layer.startswith("b") and only_layer[1:].isdigit():
         b_sel = int(only_layer[1:])
-    transparent = only_layer == "head" or b_sel >= 0
+    transparent = only_layer == "head" or b_sel >= 0 or bool(
+        only_layer
+        and (
+            only_layer.startswith(("chart", "metric", "flow"))
+            or only_layer == "__blank__"
+        )
+    )
     body_bg_css = "transparent" if transparent else t["body_bg"]
+    # 结构化块（知识点动态演示）：块 HTML/CSS（层选择器内处理可见性）
+    block_html, block_css = _slide_blocks_html(
+        blocks or {}, t, only_layer, max(page_w - 220, 320)
+    )
 
     # 10.26：配图 → 全屏背景（base64 内嵌，set_content 可加载）+
     # 主题罩层 + 文字浮层；文件缺失/无图 → 纯文字版式（CSS 一并去除）
@@ -547,7 +703,7 @@ def _slide_html(
     return f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>
 * {{ margin:0; padding:0; box-sizing:border-box; }}
-body {{ width:1080px; height:1920px; overflow:hidden;
+body {{ width:{page_w}px; height:{page_h}px; overflow:hidden;
   font-family:"Microsoft YaHei","PingFang SC",sans-serif;
   background:{body_bg_css};
   color:{t["text_color"]}; position:relative; }}
@@ -582,10 +738,12 @@ h1 {{ font-size:96px; line-height:1.28; font-weight:900;
 .compare-col .bullet p {{ font-size:42px; }}
 .total {{ position:absolute; left:110px; bottom:96px; font-size:40px;
   color:{t["muted_color"]}; letter-spacing:4px; }}
+{block_css}
 </style></head><body>
 {bg}<div class="fg">
 {head}
 {body}
+{block_html}
 <div class="total" style="visibility:{'visible' if vis_total else 'hidden'}">{idx} / {total}</div>
 </div>
 {tw_js}</body></html>"""
@@ -593,6 +751,163 @@ h1 {{ font-size:96px; line-height:1.28; font-weight:900;
 
 def _esc(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def _slide_blocks_html(
+    blocks: dict[str, Any],
+    t: dict[str, Any],
+    only_layer: str | None,
+    content_w: int,
+) -> tuple[str, str]:
+    """结构化块 HTML/CSS（确定性，零 LLM）— chart/flow/metric。
+
+    only_layer 语义与 v1 层选择器一致：None 全显；块层名（"chart"/
+    "metric"/"flow_node{k}"/"flow_edge{k}"）→ 该块可见、其余 visibility
+    占位；"__blank__"（metric 帧前导）→ 全隐透明。
+    flow 节点坐标由 python 固定网格计算（容器内绝对定位），连线为
+    SVG 直线（同坐标体系），节点/连线分属独立层实现逐节点点亮。
+    Returns (html, css)。
+    """
+    sel = only_layer
+    html_parts: list[str] = []
+    css_parts: list[str] = []
+    accent = t["accent_bg"]
+    muted = t["muted_color"]
+    bullet_bg = t["bullet_bg"]
+
+    if "chart" in blocks:
+        ch = dict(blocks["chart"])
+        vis = "visible" if (sel is None or sel == "chart") else "hidden"
+        data = list(ch.get("data") or [])
+        if str(ch.get("kind", "bar")) == "line" and len(data) >= 2:
+            vmax = max((float(d.get("value") or 0) for d in data), default=1.0) or 1.0
+            n = len(data)
+            pts = " ".join(
+                f"{(i / (n - 1)) * 1000:.0f},"
+                f"{420 - (float(d.get('value') or 0) / vmax) * 360 - 30:.0f}"
+                for i, d in enumerate(data)
+            )
+            dots = "".join(
+                f'<circle cx="{(i / (n - 1)) * 1000:.0f}" '
+                f'cy="{420 - (float(d.get("value") or 0) / vmax) * 360 - 30:.0f}" '
+                f'r="12" fill="{accent}"/>'
+                f'<text x="{(i / (n - 1)) * 1000:.0f}" '
+                f'y="{420 - (float(d.get("value") or 0) / vmax) * 360 - 60:.0f}" '
+                f'text-anchor="middle" font-size="34" fill="{muted}">'
+                f"{_esc(str(d.get('label') or ''))}</text>"
+                for i, d in enumerate(data)
+            )
+            body = (
+                f'<svg class="chart-line" viewBox="0 0 1000 420" '
+                f'preserveAspectRatio="none"><polyline points="{pts}" '
+                f'fill="none" stroke="{accent}" stroke-width="8" '
+                f'stroke-linejoin="round" stroke-linecap="round"/>{dots}</svg>'
+            )
+        else:
+            vmax = max((float(d.get("value") or 0) for d in data), default=1.0) or 1.0
+            cols = "".join(
+                f'<div class="chart-bar-col"><div class="chart-bar" '
+                f'style="height:{(float(d.get("value") or 0) / vmax) * 100:.0f}%"></div>'
+                f'<span class="chart-lb">{_esc(str(d.get("label") or ""))}</span></div>'
+                for d in data
+            )
+            body = f'<div class="chart-area">{cols}</div>'
+        html_parts.append(
+            f'<div class="blk" id="blk-chart" style="visibility:{vis}">{body}</div>'
+        )
+        css_parts.append(
+            ".blk { margin-top:48px; }\n"
+            ".chart-area { display:flex; align-items:flex-end; gap:36px;"
+            " height:520px; }\n"
+            ".chart-bar-col { flex:1; display:flex; flex-direction:column;"
+            " justify-content:flex-end; align-items:center; height:100%; }\n"
+            f".chart-bar {{ width:100%; border-radius:16px 16px 0 0;"
+            f" background:{accent}; min-height:12px; }}\n"
+            f".chart-lb {{ font-size:36px; color:{muted}; margin-top:20px; }}\n"
+            ".chart-line { width:100%; height:520px; }\n"
+        )
+
+    if "flow" in blocks:
+        fl = dict(blocks["flow"])
+        steps = list(fl.get("steps") or [])
+        conns = list(fl.get("connectors") or [])
+        vis_flow = "visible" if (sel is None or sel.startswith("flow_")) else "hidden"
+        n = max(len(steps), 2)
+        cols = min(len(steps), 3) if len(steps) else 1
+        rows = (cols and (len(steps) + cols - 1) // cols) or 1
+        cell_w = content_w / cols
+        cell_h = 260
+        box_w, box_h = min(480, cell_w - 40), 160
+        centers = []
+        for k in range(len(steps)):
+            cx = (k % cols) * cell_w + cell_w / 2
+            cy = (k // cols) * cell_h + cell_h / 2
+            centers.append((cx, cy))
+        nodes_html = "".join(
+            f'<div class="flow-node" id="flow_node{k}" '
+            f'style="left:{cx - box_w / 2:.0f}px;top:{cy - box_h / 2:.0f}px;'
+            f'width:{box_w:.0f}px;height:{box_h:.0f}px;'
+            f"visibility:"
+            f"{'visible' if (sel is None or sel == f'flow_node{k}') else 'hidden'}\">"
+            f"{_esc(str(s.get('label') or ''))}</div>"
+            for k, (s, (cx, cy)) in enumerate(zip(steps, centers))
+        )
+        pairs = [
+            (int(c.get("from", k)), int(c.get("to", k + 1)))
+            for k, c in enumerate(conns)
+        ] or [(k, k + 1) for k in range(max(len(steps) - 1, 0))]
+        w, h = int(content_w), rows * cell_h
+        edges_svg = ""
+        for k, (a, b) in enumerate(pairs):
+            if a >= len(centers) or b >= len(centers):
+                continue
+            ax, ay = centers[a]
+            bx, by = centers[b]
+            vis_e = "visible" if (sel is None or sel == f"flow_edge{k}") else "hidden"
+            edges_svg += (
+                f'<g id="flow_edge{k}" style="visibility:{vis_e}">'
+                f'<line x1="{ax:.0f}" y1="{ay:.0f}" x2="{bx:.0f}" y2="{by:.0f}" '
+                f'stroke="{accent}" stroke-width="6" '
+                f'marker-end="url(#flow-arrow)"/></g>'
+            )
+        html_parts.append(
+            f'<div class="blk blk-flow" id="blk-flow" style="visibility:{vis_flow};'
+            f'width:{content_w}px;height:{h}px">'
+            f'<svg class="flow-edges" viewBox="0 0 {w} {h}">'
+            f'<defs><marker id="flow-arrow" markerWidth="10" markerHeight="10" '
+            f'refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" '
+            f'fill="{accent}"/></marker></defs>{edges_svg}</svg>{nodes_html}</div>'
+        )
+        css_parts.append(
+            ".blk-flow { position:relative; }\n"
+            ".flow-edges { position:absolute; inset:0; width:100%;"
+            " height:100%; }\n"
+            f".flow-node {{ position:absolute; border-radius:24px;"
+            f" background:{bullet_bg}; border:2px solid {accent};"
+            f" display:flex; align-items:center; justify-content:center;"
+            f" font-size:44px; font-weight:700; text-align:center; }}\n"
+        )
+
+    if "metric" in blocks:
+        mt = dict(blocks["metric"])
+        vis = "visible" if (sel is None or sel == "metric") else "hidden"
+        try:
+            num = f"{float(mt.get('value') or 0):.{int(mt.get('decimals') or 0)}f}"
+        except (TypeError, ValueError):
+            num = "—"
+        html_parts.append(
+            f'<div class="blk" id="blk-metric" style="visibility:{vis}">'
+            f'<span class="metric-num">{_esc(num)}</span>'
+            f'<span class="metric-unit">{_esc(str(mt.get("unit") or ""))}</span></div>'
+        )
+        css_parts.append(
+            ".metric-num { font-size:300px; font-weight:900;"
+            f" background:{accent}; -webkit-background-clip:text;"
+            " -webkit-text-fill-color:transparent; }\n"
+            f".metric-unit {{ font-size:110px; color:{t['text_color']};"
+            " font-weight:800; margin-left:24px; }}\n"
+        )
+    return "\n".join(html_parts), "\n".join(css_parts)
 
 
 def render_deck_slides(
@@ -668,6 +983,67 @@ def render_deck_from_slides(
     )
 
 
+def _render_metric_frames(
+    page: Any,
+    slide: dict[str, Any],
+    ly: dict[str, Any],
+    frames_dir: Path,
+    idx: int,
+    total: int,
+    *,
+    width: int,
+    height: int,
+    person_clearance_px: int,
+    theme: str,
+    top_right_clear_px: int,
+    fps: int = 15,
+) -> Path:
+    """metric count 帧序列（Playwright 逐值截图，样式与页面一致）。
+
+    帧 k 覆盖 t∈[k/fps,(k+1)/fps)：t<t0 全透明前导（__blank__ 层选择）；
+    t≥t0 数值线性插值 0→value（dur 秒走完），格式 decimals 位小数。
+    末帧 = 终值（image2 输入 eof repeat 常驻）。确定性：固定值序列+固定 fps。
+    """
+    t0, dur = float(ly["t0"]), float(ly["dur"])
+    value = float(ly.get("value") or 0)
+    unit = str(ly.get("unit") or "")
+    decimals = int(ly.get("decimals") or 0)
+    base_blocks = dict(slide.get("blocks") or {})
+    n_frames = int((t0 + dur) * fps) + 1
+    for k in range(n_frames):
+        t = k / fps
+        if t < t0:
+            sel, blocks = "__blank__", base_blocks
+        else:
+            v = value * min(1.0, (t - t0) / dur) if dur > 0 else value
+            blocks = dict(base_blocks)
+            blocks["metric"] = {
+                **base_blocks.get("metric", {}),
+                "value": round(v, decimals),
+                "unit": unit,
+                "decimals": decimals,
+            }
+            sel = "metric"
+        html = _slide_html(
+            slide.get("title", ""),
+            slide.get("bullets") or [],
+            idx,
+            total,
+            person_clearance_px=person_clearance_px,
+            theme=theme,
+            slide_type=slide.get("slide_type", "points"),
+            image=slide.get("image"),
+            top_right_clear_px=top_right_clear_px,
+            only_layer=sel,
+            blocks=blocks,
+            page_w=width,
+            page_h=height,
+        )
+        page.set_content(html, wait_until="networkidle")
+        page.screenshot(path=str(frames_dir / f"f_{k:04d}.png"), omit_background=True)
+    return frames_dir
+
+
 def render_deck_layers(
     slides: list[dict[str, Any]],
     out_dir: Path,
@@ -676,6 +1052,7 @@ def render_deck_layers(
     person_clearance_px: int = 0,
     theme: str = "midnight",
     top_right_clear_px: int = 0,
+    anim_cfg: dict[str, Any] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """N5：deck 元素分层渲染 — 每层全屏 PNG（文字层透明底）。
 
@@ -683,6 +1060,10 @@ def render_deck_layers(
     （visibility 占位保布局层间一致）；非 points 页整页单层。
     返回 pages[i][j] = {name, t0, dur, y0, png}（合成动效契约）。
     渲染异常向上抛（调用方降级走整页链，不阻断出片）。
+    v2（知识点动态演示）：anim_cfg 或 slide.blocks 存在 →
+    _slide_layers_plan_v2 规划（chart/flow 块层、metric count 帧序列，
+    帧目录入 frames_dir 契约）；_slide_html 传 blocks + page 尺寸。
+    anim_cfg=None 且无 blocks → 与 v1 行为完全一致。
     """
     from playwright.sync_api import sync_playwright
 
@@ -693,10 +1074,33 @@ def render_deck_layers(
         page = browser.new_page(viewport={"width": width, "height": height})
         try:
             for i, sl in enumerate(slides, 1):
-                plan = _slide_layers_plan(sl)
+                blocks = sl.get("blocks") or None
+                plan = (
+                    _slide_layers_plan_v2(sl, anim_cfg)
+                    if (anim_cfg or blocks)
+                    else _slide_layers_plan(sl)
+                )
                 layers: list[dict[str, Any]] = []
                 for j, ly in enumerate(plan):
                     name = ly["name"]
+                    if ly.get("type") == "count":
+                        frames_dir = out_dir / f"L{i:02d}_{j}_{name}_frames"
+                        frames_dir.mkdir(parents=True, exist_ok=True)
+                        _render_metric_frames(
+                            page,
+                            sl,
+                            ly,
+                            frames_dir,
+                            i,
+                            len(slides),
+                            width=width,
+                            height=height,
+                            person_clearance_px=person_clearance_px,
+                            theme=theme,
+                            top_right_clear_px=top_right_clear_px,
+                        )
+                        layers.append({**ly, "frames_dir": frames_dir})
+                        continue
                     html = _slide_html(
                         sl["title"],
                         sl["bullets"],
@@ -708,6 +1112,9 @@ def render_deck_layers(
                         image=sl.get("image"),
                         top_right_clear_px=top_right_clear_px,
                         only_layer=None if name == "page" else name,
+                        blocks=blocks,
+                        page_w=width,
+                        page_h=height,
                     )
                     page.set_content(html, wait_until="networkidle")
                     shot = out_dir / f"L{i:02d}_{j}_{name}.png"
