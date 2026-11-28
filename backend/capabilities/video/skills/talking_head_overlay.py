@@ -27,6 +27,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from uuid import uuid4
+
 from pydantic import BaseModel, Field
 
 from app.core.skill_base import Skill
@@ -928,21 +930,38 @@ def _build_layers_cmd(
             is_bg = t0v == 0.0 and dur == 0.0 and y0 == 0
             if is_bg:
                 parts.append(f"[{g}:v]{pre}[ly{g}]")
-            elif ly_type == "wipe-h":
-                # 水平揭示：crop 宽度随 t 生长（左→右擦出）
-                parts.append(
-                    f"[{g}:v]format=rgba,setsar=1,fps={fps},"
-                    f"crop=w='iw*min(1\\,(t-{tg:.2f})/{dur:.2f})':h=ih:x=0:y=0"
-                    f"[ly{g}]"
-                )
-            elif ly_type == "wipe-v":
-                # 垂直揭示：crop 高度随 t 生长，窗口锚底（自底向上）
-                parts.append(
-                    f"[{g}:v]format=rgba,setsar=1,fps={fps},"
-                    f"crop=w=iw:h='ih*min(1\\,(t-{tg:.2f})/{dur:.2f})'"
-                    f":x=0:y='ih-ih*min(1\\,(t-{tg:.2f})/{dur:.2f})'"
-                    f"[ly{g}]"
-                )
+            elif ly_type in ("wipe-h", "wipe-v"):
+                # 揭示动画：白色源 scale(eval=frame) 逐帧生长 → mask →
+                # alphamerge 元素 alpha（crop 尺寸表达式 init 时 t=0 求值
+                # 为 0 直接报错；pad y 亦 init 求值，锚底不可用——narration
+                # 集成实证）。wipe-h 左→右：mask 锚左 pad 补右（静态合法）；
+                # wipe-v 自底向上：黑底源 + overlay 逐帧 y='H-H*prog' 锚底。
+                raw = f"min(1,(t-{tg:.2f})/{dur:.2f})"
+                if ly_type == "wipe-h":
+                    mask = (
+                        f"color=c=white:s={width}x{height}:r={fps}:d={e_i:.2f},"
+                        f"format=gray,"
+                        f"scale=w='max(2,{width}*{raw})':h={height}:eval=frame,"
+                        f"pad={width}:{height}:0:0:black[msk{g}];"
+                    )
+                    parts.append(
+                        f"[{g}:v]format=rgba,setsar=1,fps={fps}[el{g}];"
+                        f"{mask}"
+                        f"[el{g}][msk{g}]alphamerge[ly{g}]"
+                    )
+                else:
+                    parts.append(
+                        f"[{g}:v]format=rgba,setsar=1,fps={fps}[el{g}];"
+                        f"color=c=black:s={width}x{height}:r={fps}:d={e_i:.2f},"
+                        f"format=gray[mb{g}];"
+                        f"color=c=white:s={width}x{height}:r={fps}:d={e_i:.2f},"
+                        f"format=gray,"
+                        f"scale=w={width}:h='max(2,{height}*{raw})':eval=frame"
+                        f"[mw{g}];"
+                        f"[mb{g}][mw{g}]overlay=0:'{height}-{height}*{raw}'"
+                        f"[msk{g}];"
+                        f"[el{g}][msk{g}]alphamerge[ly{g}]"
+                    )
             elif ly_type == "count":
                 # N6 同构：帧序列已含透明前导（t<t0 全透明），无需 enable
                 parts.append(f"[{g}:v]format=rgba,setsar=1,fps={fps}[ly{g}]")
@@ -995,7 +1014,7 @@ def _build_layers_cmd(
         final = "[vout]"
     else:
         fc = ";".join(parts)
-        final = page_tags[0]
+        final = f"[{page_tags[0]}]"  # 单页无 xfade：map 须带方括号标签
 
     cmd = ["ffmpeg", "-y"]
     for layers, ei in zip(pages, e):
@@ -1580,7 +1599,34 @@ class RevisionInput(BaseModel):
 class OverlayInput(BaseModel):
     """叠加增强输入。"""
 
-    video_path: str = Field(description="视频文件路径")
+    video_path: str = Field(default="", description="视频文件路径（narration_mode 下可缺省）")
+    narration_mode: bool = Field(
+        default=False,
+        description="知识点动态演示：无真人纯动画讲解合成（layers_direct "
+        "+ page_durations + narration_audio，Task 7）— 跳过画中画链",
+    )
+    narration_audio: str | None = Field(
+        default=None,
+        description="narration_mode：讲解音频路径（逐句 TTS 拼接产物）",
+    )
+    layers_direct: list[list[dict[str, Any]]] | None = Field(
+        default=None,
+        description="narration_mode：v2 层契约直接注入（渲染由上游 "
+        "knowledge_demo 完成）— pages[i][j] 层字典",
+    )
+    page_durations: list[float] | None = Field(
+        default=None,
+        description="narration_mode：逐页时长（逐句 TTS 句时长聚合，"
+        "音画同步命门）— 缺省 slide_duration 均分",
+    )
+    width: int | None = Field(
+        default=None,
+        description="narration_mode 画布宽（默认 1920 横屏）",
+    )
+    height: int | None = Field(
+        default=None,
+        description="narration_mode 画布高（默认 1080 横屏）",
+    )
     gate_mode: GateMode = Field(default=GateMode.STANDALONE, description="闸门模式")
     auto_confirm_low_risk: bool = Field(default=False, description="自动确认低风险闸门")
     templates: list[str] | None = Field(default=None, description="指定模板白名单")
@@ -1778,6 +1824,12 @@ class TalkingHeadOverlaySkill(Skill):
         )
         self._progress_emit = _emit_progress
 
+        # ── 知识点动态演示：narration_mode 路由（无视频，先于 video 检查）──
+        if parsed.narration_mode:
+            async for chunk in self._execute_narration(parsed, scope_dir):
+                yield chunk
+            return
+
         if not video_path.is_file():
             yield {"success": False, "error": f"video not found: {parsed.video_path}"}
             return
@@ -1961,6 +2013,93 @@ class TalkingHeadOverlaySkill(Skill):
                     "data": {"error": str(e)},
                     "needs_confirmation": False,
                 }
+
+    async def _execute_narration(self, parsed: OverlayInput, scope_dir: Path):
+        """narration_mode：无真人纯动画讲解合成（知识点动态演示，Task 7）。
+
+        layers_direct（v2 层契约）+ page_durations（逐句 TTS 句时长聚合）
+        → _slides_to_video 分层动画链 → 讲解音轨 mux。SFX 点缀混入
+        （复用 _plan_sfx/_build_sfx_mix，层入场时刻作 bounds；失败降级
+        音频直通，不阻断）。事件：narration_start → narration_ready。
+        """
+        layers_pages = parsed.layers_direct
+        if not layers_pages:
+            yield {"success": False, "error": "narration_mode requires layers_direct"}
+            return
+        audio = Path(parsed.narration_audio) if parsed.narration_audio else None
+        if not audio or not audio.is_file():
+            yield {"success": False, "error": "narration_mode requires narration_audio"}
+            return
+        durations = [float(d) for d in (parsed.page_durations or [])]
+        n_pages = len(layers_pages)
+        if len(durations) != n_pages:
+            durations = [float(parsed.slide_duration)] * n_pages
+        width = int(parsed.width or 1920)
+        height = int(parsed.height or 1080)
+        total = sum(durations)
+        yield {
+            "event": "narration_start",
+            "data": {"pages": n_pages, "duration": total},
+            "message": "开始合成讲解动画",
+        }
+
+        async with managed_temp_dir() as tmp_dir:
+            slides_mp4 = tmp_dir / "slides.mp4"
+            await self._slides_to_video(
+                [],
+                slides_mp4,
+                slide_duration=float(parsed.slide_duration),
+                width=width,
+                height=height,
+                durations=durations,
+                layers=layers_pages,
+            )
+            # SFX：层入场时刻（页内 t0 → 全片绝对）作 bounds，确定性轮换
+            page_starts = []
+            acc = 0.0
+            for d in durations:
+                page_starts.append(acc)
+                acc += d
+            bounds = []
+            for p0, pge in zip(page_starts, layers_pages):
+                for ly in pge:
+                    if float(ly.get("t0", 0)) > 0 and float(ly.get("dur", 0)) > 0:
+                        bounds.append((p0 + float(ly["t0"]), 0.0))
+            events = _plan_sfx(bounds, total)
+            sfx_paths, sfx_parts, sfx_label, sfx_meta = _build_sfx_mix(
+                events, _SFX_DIR, input_base=2, main_label="1:a"
+            )
+            final_name = f"knowledge_demo_{uuid4().hex[:10]}.mp4"
+            final_path = scope_dir / final_name
+            if sfx_label and sfx_parts:
+                cmd = ["ffmpeg", "-y", "-i", str(slides_mp4), "-i", str(audio)]
+                for p in sfx_paths:
+                    cmd += ["-i", str(p)]
+                cmd += [
+                    "-filter_complex", ";".join(sfx_parts),
+                    "-map", "0:v", "-map", sfx_label,
+                    "-c:v", "copy", "-c:a", "aac", "-shortest",
+                    str(final_path),
+                ]
+            else:
+                cmd = [
+                    "ffmpeg", "-y", "-i", str(slides_mp4), "-i", str(audio),
+                    "-map", "0:v", "-map", "1:a",
+                    "-c:v", "copy", "-c:a", "aac", "-shortest",
+                    str(final_path),
+                ]
+            from capabilities.video.skills.smart_cut import _run_ffmpeg
+
+            await _run_ffmpeg(cmd)
+            yield {
+                "event": "narration_ready",
+                "data": {
+                    "final_path": str(final_path),
+                    "duration": total,
+                    "sfx": sfx_meta,
+                },
+                "message": "讲解动画合成完成",
+            }
 
     async def _execute_pip(
         self,
@@ -3051,7 +3190,7 @@ class TalkingHeadOverlaySkill(Skill):
         不加 0.8 交叉余量（每页累计漂移会吃掉对齐精度）。
         frames（N6）：打字机帧序列目录 — 逐字流式，优先于层/整页。
         """
-        if not screenshots:
+        if not screenshots and not frames and not layers:
             raise ValueError("No screenshots")
 
         # N6：打字机帧序列优先（文字逐字流式，动画已在帧里）

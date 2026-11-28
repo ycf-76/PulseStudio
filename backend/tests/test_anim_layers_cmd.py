@@ -46,8 +46,9 @@ def test_wipe_h_crop_expression():
         "png": "chart.png", "type": "wipe-h",
     }
     s, _c, _m = _cmd(PAGE + [ly])
-    # 水平揭示：crop 宽度随 t 生长 + overlay x 固定锚点
-    assert "crop=" in s and "min(1" in s
+    # 水平揭示：mask 宽度随 t 生长（scale eval=frame + alphamerge，
+    # crop 尺寸表达式 init 时 t=0 求值为 0 不可用——narration 集成实证）
+    assert "scale=" in s and "min(1" in s and "alphamerge" in s
     assert "overlay=100:" in s
 
 
@@ -57,8 +58,8 @@ def test_wipe_v_crop_expression():
         "png": "bar.png", "type": "wipe-v",
     }
     s, _c, _m = _cmd(PAGE + [ly])
-    # 垂直揭示：crop 高度随 t 生长（自底向上）
-    assert "crop=" in s
+    # 垂直揭示：mask 高度随 t 生长，overlay y 锚底（自底向上）
+    assert "alphamerge" in s and "eval=frame" in s
 
 
 def test_short_page_clamps_t0():
