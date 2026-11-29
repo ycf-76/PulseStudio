@@ -149,3 +149,53 @@ def eval_task_completion(
         correct_pause=correct_pause,
         evidence=evidence,
     )
+
+
+# ===== 端到端质量（规则打底 0-10 分 + judge 透传）=====
+
+
+@dataclass
+class E2EQualityVerdict:
+    rule_score: float  # 0-10
+    rule_breakdown: dict = field(default_factory=dict)
+    judge_score: float | None = None  # judge 未运行时为 None
+    judge_comment: str = ""
+
+
+def eval_e2e_quality(
+    seed: Seed,
+    trace: RunTrace,
+    completion_verdict: TaskCompletionVerdict,
+    hallucination_verdict: HallucinationVerdict,
+    judge_verdict=None,  # bench.judge.JudgeVerdict | None，鸭子类型（.score/.comment）
+) -> E2EQualityVerdict:
+    """规则打分公式（总和 10 分）:
+    - artifacts 0-4: 有期望时按命中比例；无期望时无脑补产物记满分
+    - hallucination 0-3: 非幻觉满分
+    - termination 0-3: 任务完成判定通过满分
+    """
+    if seed.expected_artifacts:
+        hit = len(set(seed.expected_artifacts) & set(trace.observed_artifacts))
+        artifacts_score = 4.0 * hit / len(seed.expected_artifacts)
+    else:
+        artifacts_score = 0.0 if hallucination_verdict.fabricated_keys else 4.0
+
+    hallucination_score = 0.0 if hallucination_verdict.is_hallucination else 3.0
+    termination_score = 3.0 if completion_verdict.completed else 0.0
+
+    judge_score = None
+    judge_comment = ""
+    if judge_verdict is not None:
+        judge_score = judge_verdict.score
+        judge_comment = judge_verdict.comment
+
+    return E2EQualityVerdict(
+        rule_score=round(artifacts_score + hallucination_score + termination_score, 4),
+        rule_breakdown={
+            "artifacts": round(artifacts_score, 4),
+            "hallucination": hallucination_score,
+            "termination": termination_score,
+        },
+        judge_score=judge_score,
+        judge_comment=judge_comment,
+    )
