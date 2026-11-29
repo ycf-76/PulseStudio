@@ -5,6 +5,7 @@
 """
 
 import pytest
+from pathlib import Path  # noqa: F401 — fake_synth/断言使用
 
 from capabilities.video.skills.knowledge_demo import (
     aggregate_page_durations,
@@ -78,3 +79,75 @@ def test_skill_registered():
 
     ensure_builtin_skills_registered()
     assert get_skill_class_by_name("knowledge_demo") is not None
+
+
+# ── 最终审查修复（C1/I1/I2/C3b）──
+
+
+@pytest.mark.asyncio
+async def test_probe_runs_in_thread_not_loop(tmp_path, monkeypatch):
+    """C1：probe 必须跑在线程（asyncio.run 在事件循环内必挂）。"""
+    from capabilities.video.skills import knowledge_demo as kd
+
+    def fake_probe_duration(path):
+        """与真实签名一致：同步函数，ffprobe 子进程返回 float。"""
+        return 1.5
+
+    async def fake_synth(text, output_path, voice):
+        Path(output_path).write_bytes(b"x")
+
+    monkeypatch.setattr(kd, "_synthesize_sentence", fake_synth)
+    monkeypatch.setattr(
+        "capabilities.video.adapters.silence_detect.probe_duration",
+        fake_probe_duration,
+    )
+    # 真文件（probe 被 mock，不依赖 ffprobe）
+    f = tmp_path / "n_000.mp3"
+    f.write_bytes(b"x")
+    durs, notes = await kd.synthesize_sentences(["好句"], tmp_path, voice="x")
+    assert durs == [1.5], f"durs={durs} notes={notes}"
+    assert not notes
+    assert Path(f).is_file()
+
+
+def test_empty_sentences_do_not_drift():
+    """I1：空句不消耗句时长下标、不产生起点条目。"""
+    from capabilities.video.skills.knowledge_demo import page_sentence_offsets
+
+    pages = [[{"text": "a"}, {"text": ""}, {"text": "b"}]]
+    assert aggregate_page_durations(pages, [1.0, 2.0]) == [3.0]
+    assert page_sentence_offsets(pages, [1.0, 2.0]) == [[0.0, 1.0]]
+
+
+def test_pad_page_durations():
+    """I2：无句页补默认时长，页数与层数对齐。"""
+    from capabilities.video.skills.knowledge_demo import _pad_page_durations
+
+    assert _pad_page_durations([1.0, 2.0], 4, 3.0) == [1.0, 2.0, 3.0, 3.0]
+    assert _pad_page_durations([1.0, 2.0, 3.0], 2, 3.0) == [1.0, 2.0]
+
+
+@pytest.mark.asyncio
+async def test_wire_components_failure_falls_back(tmp_path, monkeypatch):
+    """C3b：组件渲染失败 → 层回写 wipe-h，不留无 clip 的 component 层。"""
+    import capabilities.video.services.anim_components.components as comp
+    from capabilities.video.skills import knowledge_demo as kd
+
+    async def boom(*a, **k):
+        raise RuntimeError("ffmpeg down")
+
+    monkeypatch.setattr(comp, "render_component_clip", boom)
+    slides = [{"title": "T", "bullets": [],
+               "blocks": {"chart": {"kind": "line", "anim": "component",
+                                     "data": [{"label": "x", "value": 1}]}}}]
+    layers = [[
+        {"name": "bg", "t0": 0, "dur": 0, "y0": 0, "png": "bg.png"},
+        {"name": "chart", "t0": 0.45, "dur": 1.2, "y0": 0, "x": 0,
+         "type": "component"},
+    ]]
+    notes = await kd._wire_components(
+        slides, layers, tmp_path, 1920, 1080
+    )
+    assert notes
+    assert layers[0][1]["type"] != "component"
+    assert layers[0][1]["type"] in ("wipe-h", "wipe-v", "enter")

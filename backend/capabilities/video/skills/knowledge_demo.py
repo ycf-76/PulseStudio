@@ -71,11 +71,23 @@ def aggregate_page_durations(
     out: list[float] = []
     for page in pages_sentences[: len(sent_durs)]:
         total = 0.0
-        for _s in page:
+        for s in page:
+            if not str(s.get("text") if isinstance(s, dict) else s or "").strip():
+                continue
             if flat < len(sent_durs):
                 total += float(sent_durs[flat])
                 flat += 1
         out.append(total)
+    return out
+
+
+def _pad_page_durations(
+    durs: list[float], n_pages: int, default: float
+) -> list[float]:
+    """页时长补齐到层数（无句页给默认时长，层-时长契约对齐）。"""
+    out = [float(d) for d in durs[:n_pages]]
+    while len(out) < n_pages:
+        out.append(float(default))
     return out
 
 
@@ -113,13 +125,15 @@ def page_sentence_offsets(
     pages_sentences: list[list[dict[str, Any]]],
     sent_durs: list[float],
 ) -> list[list[float]]:
-    """每页内各句起点（页内相对，逐句时长前缀和）。"""
+    """每页内各句起点（页内相对，逐句时长前缀和）。空句跳过。"""
     flat = 0
     out: list[list[float]] = []
-    for page in pages_sentences[: len(sent_durs)]:
+    for page in pages_sentences[: len(sent_durs) or None]:
         acc = 0.0
         starts: list[float] = []
-        for _s in page:
+        for s in page:
+            if not str(s.get("text") if isinstance(s, dict) else s or "").strip():
+                continue
             starts.append(acc)
             if flat < len(sent_durs):
                 acc += float(sent_durs[flat])
@@ -145,9 +159,10 @@ def _probe_sentence_duration(path: Path) -> float:
     try:
         from capabilities.video.adapters.silence_detect import probe_duration
 
-        import asyncio
-
-        return float(asyncio.run(probe_duration(str(path))))
+        # probe_duration 是同步函数（ffprobe 子进程，返回 float）——
+        # 不能包 asyncio.run（float 非协程必 TypeError → 时长恒 0，
+        # 最终审查 C1 根因升级）。调用方已置于线程（to_thread），不阻塞事件循环。
+        return float(probe_duration(str(path)))
     except Exception:  # noqa: BLE001 — 探测失败按 0 处理（不阻断）
         return 0.0
 
@@ -161,7 +176,10 @@ async def synthesize_sentences(
 
     单句失败 → 该句时长 0.0（聚合时自然并入后续句的静默），notes 记录
     原句，不阻断；全部失败 → notes 非空且 durs 全 0（调用方出降级事件）。
+    probe 在线程内跑（含 asyncio.run，见 C1）。
     """
+    import asyncio
+
     from pathlib import Path as _P
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -175,7 +193,7 @@ async def synthesize_sentences(
         out = out_dir / f"n_{i:03d}.mp3"
         try:
             await _synthesize_sentence(text, out, voice)
-            durs.append(_probe_sentence_duration(out))
+            durs.append(await asyncio.to_thread(_probe_sentence_duration, out))
         except Exception as e:  # noqa: BLE001 — 单句失败降级
             logger.warning("[knowledge_demo] 句 %d TTS 失败（降级）：%s", i, e)
             durs.append(0.0)
@@ -287,30 +305,38 @@ async def _wire_components(
             ]
             params["points"] = pts
         params.setdefault("color", "#7C5CFF")
+        # 降级目标层：component 失败必须回写 wipe/enter（否则 _build_layers_cmd
+        # 对无 clip 的 component 层 KeyError 中断出片——最终审查 C3b）
+        target = next(
+            (ly for ly in layers_pages[i]
+             if ly.get("name") in ("chart", "flow_edge0")), None
+        )
         errs = validate_params(name, params)
         if errs:
             notes.append(f"component {name} 参数无效（降级 wipe）：{errs[0]}")
+            if target and target.get("type") == "component":
+                target["type"] = "wipe-h"
             continue
         clip = out_dir / f"comp_{i:02d}.mp4"
         try:
             await render_component_clip(name, params, clip, width=width, height=height)
-            for ly in layers_pages[i]:
-                if ly["name"] in ("chart", "flow_edge0"):
-                    ly.clear()
-                    ly.update(
-                        {
-                            "name": "component",
-                            "t0": float(ly.get("t0", 0.45)),
-                            "dur": float(ly.get("dur", 2.0)),
-                            "y0": 0,
-                            "x": 0,
-                            "type": "component",
-                            "clip": str(clip),
-                        }
-                    )
-                    break
+            if target:
+                target.clear()
+                target.update(
+                    {
+                        "name": "component",
+                        "t0": float(target.get("t0", 0.45)),
+                        "dur": float(target.get("dur", 2.0)),
+                        "y0": 0,
+                        "x": 0,
+                        "type": "component",
+                        "clip": str(clip),
+                    }
+                )
         except Exception as e:  # noqa: BLE001 — 组件失败降级 wipe/enter
             notes.append(f"component {name} 渲染失败（降级 wipe/enter）：{e}")
+            if target and target.get("type") == "component":
+                target["type"] = "wipe-h"
     return notes
 
 
@@ -469,6 +495,10 @@ class KnowledgeDemoSkill(Skill):
         sent_durs, tts_notes = await synthesize_sentences(sentences, tts_dir, parsed.voice)
         degradation.extend(tts_notes)
         page_durations = aggregate_page_durations(pages_sentences, sent_durs)
+        # 层-时长契约对齐：无句页补默认时长（最终审查 I2）
+        page_durations = _pad_page_durations(
+            page_durations, len(slides), float(cfg["count_dur"])
+        )
         if sum(page_durations) <= 0:
             yield {
                 "event": "tts_failed",

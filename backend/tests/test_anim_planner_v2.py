@@ -106,3 +106,40 @@ def test_blocks_page_keeps_bg_head_and_metric_contract():
     assert plan[0]["name"] == "bg" and plan[1]["name"] == "head"
     assert plan[-1]["type"] == "count"
     assert plan[-1]["value"] == 42 and plan[-1]["unit"] == "台"
+
+
+# ── 最终审查修复（C3a/I3）──
+
+
+def test_anim_whitelist_invalid_falls_to_infer():
+    """C3a：非法 anim 值（如 chart anim=count）回落推断，不产出残缺层。"""
+    sl = {
+        "title": "T", "bullets": [],
+        "blocks": {"chart": {"kind": "bar", "anim": "count",
+                              "data": [{"label": "A", "value": 3}]}},
+    }
+    plan = _slide_layers_plan_v2(sl, CFG)
+    assert [ly["type"] for ly in plan if ly["name"] == "chart"] == ["wipe-v"]
+
+
+def test_metric_anim_whitelist():
+    """metric anim 只接受 count/enter，非法回落 count。"""
+    sl = {
+        "title": "T", "bullets": [],
+        "blocks": {"metric": {"value": 1, "unit": "x", "anim": "wipe-h"}},
+    }
+    plan = _slide_layers_plan_v2(sl, CFG)
+    assert plan[-1]["type"] == "count"
+
+
+def test_flow_default_consecutive_edges():
+    """I3：无 connectors → 缺省相邻连线层（箭头必须出现在成片）。"""
+    sl = {
+        "title": "T", "bullets": [],
+        "blocks": {"flow": {"steps": [{"label": "s1"}, {"label": "s2"},
+                                       {"label": "s3"}]}},
+    }
+    plan = _slide_layers_plan_v2(sl, CFG)
+    edges = [ly for ly in plan if ly["name"].startswith("flow_edge")]
+    assert len(edges) == 2
+    assert all(ly["type"] == "wipe-h" for ly in edges)

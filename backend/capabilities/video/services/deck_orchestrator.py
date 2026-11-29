@@ -388,7 +388,11 @@ def _slide_layers_plan_v2(
     if "chart" in blocks:
         ch = dict(blocks["chart"])
         kind = str(ch.get("kind", "bar"))
-        typ = str(ch.get("anim") or _ANIM_INFER.get(f"chart-{kind}", "wipe-h"))
+        inferred = _ANIM_INFER.get(f"chart-{kind}", "wipe-h")
+        # anim 白名单（最终审查 C3a）：非法值（如 chart anim=count 会产出
+        # 无 frames_dir 的残缺层）回落推断，不透传
+        raw_anim = str(ch.get("anim") or "")
+        typ = raw_anim if raw_anim in ("enter", "wipe-h", "wipe-v", "component") else inferred
         layers.append(
             {
                 "name": "chart",
@@ -418,6 +422,12 @@ def _slide_layers_plan_v2(
                 ly["say_at"] = s["say_at"]
             layers.append(ly)
         edges = list(fl.get("connectors") or [])
+        if not edges:
+            # 缺省相邻连线（最终审查 I3）：无 connectors 时箭头必须出现
+            edges = [
+                {"from": k, "to": k + 1}
+                for k in range(max(len(steps) - 1, 0))
+            ]
         edge_t0 = base_t0 + len(steps) * stagger
         for k in range(len(edges)):
             layers.append(
@@ -433,6 +443,9 @@ def _slide_layers_plan_v2(
 
     if "metric" in blocks:
         mt = dict(blocks["metric"])
+        # anim 白名单：metric 只接受 count/enter（最终审查 C3a）
+        raw_anim = str(mt.get("anim") or "")
+        typ = raw_anim if raw_anim in ("count", "enter") else "count"
         layers.append(
             {
                 "name": "metric",
@@ -440,7 +453,7 @@ def _slide_layers_plan_v2(
                 "dur": float(mt.get("dur") or cfg["count_dur"]),
                 "y0": 0,
                 "x": 0,
-                "type": "count",
+                "type": typ,
                 "value": mt.get("value"),
                 "unit": str(mt.get("unit") or ""),
                 "decimals": int(mt.get("decimals") or 0),
@@ -996,13 +1009,15 @@ def _render_metric_frames(
     person_clearance_px: int,
     theme: str,
     top_right_clear_px: int,
-    fps: int = 15,
+    fps: int = 30,
 ) -> Path:
     """metric count 帧序列（Playwright 逐值截图，样式与页面一致）。
 
     帧 k 覆盖 t∈[k/fps,(k+1)/fps)：t<t0 全透明前导（__blank__ 层选择）；
     t≥t0 数值线性插值 0→value（dur 秒走完），格式 decimals 位小数。
     末帧 = 终值（image2 输入 eof repeat 常驻）。确定性：固定值序列+固定 fps。
+    契约：fps 必须等于合成侧 _slides_to_video 的 fps（默认 30）——
+    image2 输入按此帧率回放，错配 = 滚动 2 倍速（最终审查 C2）。
     """
     t0, dur = float(ly["t0"]), float(ly["dur"])
     value = float(ly.get("value") or 0)
@@ -1053,6 +1068,7 @@ def render_deck_layers(
     theme: str = "midnight",
     top_right_clear_px: int = 0,
     anim_cfg: dict[str, Any] | None = None,
+    fps: int = 30,
 ) -> list[list[dict[str, Any]]]:
     """N5：deck 元素分层渲染 — 每层全屏 PNG（文字层透明底）。
 
@@ -1098,6 +1114,7 @@ def render_deck_layers(
                             person_clearance_px=person_clearance_px,
                             theme=theme,
                             top_right_clear_px=top_right_clear_px,
+                            fps=fps,
                         )
                         layers.append({**ly, "frames_dir": frames_dir})
                         continue
