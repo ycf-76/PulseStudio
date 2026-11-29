@@ -197,3 +197,25 @@ def test_build_scene_html_code_highlight():
     assert "#faf7f0" not in html  # midnight 无纸白（preflight ruling 修正废断言）
     assert "type_hl" in html
     assert "<script" in html
+
+# ── Task 5: render_canvas_video ──
+
+import pytest
+
+from capabilities.video.services.canvas_orchestrator import render_canvas_video
+
+
+@pytest.mark.asyncio
+async def test_render_canvas_video_smoke(tmp_path):
+    scene, _ = parse_scene(None, "测试", "这是一个单句测试。")
+    boxes = layout_stations([s["kind"] for s in scene["stations"]], 3840, 2160)
+    starts, offs = flatten_starts([s["sentences"] for s in scene["stations"]], [1.0])
+    tl = compile_timeline(scene, boxes, starts, offs, total=1.0)
+    html = build_scene_html(scene, boxes, tl, "whiteboard")
+    out = tmp_path / "canvas.mp4"
+    p = await render_canvas_video(html, 1.0, out, tmp_path / "frames")
+    assert p.is_file() and p.stat().st_size > 1_000
+    frames = sorted((tmp_path / "frames").glob("f_*.png"))
+    assert len(frames) == 30
+    # 内容生长证据：末帧信息量 > 首帧（纯色纸底高压缩，mp4 体积不是有效指标）
+    assert frames[-1].stat().st_size > frames[0].stat().st_size

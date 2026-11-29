@@ -734,3 +734,70 @@ def parse_scene(raw: dict | None, topic: str, content: str) -> tuple[dict[str, A
         notes.append("无有效站点（kind 白名单/空句剔除后为空）→ title+summary 兜底")
         return fb, notes
     return {"theme": theme, "stations": stations}, notes
+
+
+# ── 逐帧渲染（Task 5）──
+
+
+def _render_frames_sync(
+    html: str, total: float, frames_dir: Path, fps: int, width: int, height: int
+) -> int:
+    """Playwright 单页常驻逐帧 evaluate+截图（同 karaoke 先例）。返回帧数。"""
+    from playwright.sync_api import sync_playwright
+
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    for old in frames_dir.glob("f_*.png"):
+        old.unlink()
+    n_frames = max(1, math.ceil(total * fps))
+    tmp_html = frames_dir.parent / "canvas_scene.html"
+    tmp_html.write_text(html, encoding="utf-8")
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": height})
+        try:
+            page.goto(tmp_html.resolve().as_uri())
+            page.wait_for_function("typeof window.__setFrame === 'function'")
+            for i in range(n_frames):
+                page.evaluate("__setFrame", i / fps)
+                page.screenshot(path=str(frames_dir / f"f_{i:05d}.png"))
+        finally:
+            browser.close()
+    return n_frames
+
+
+async def render_canvas_video(
+    html: str,
+    total: float,
+    out_path: Path,
+    frames_dir: Path,
+    fps: int = 30,
+    width: int = 1920,
+    height: int = 1080,
+) -> Path:
+    """场景 HTML → 逐帧确定性渲染 → image2 合成无声画布 MP4。
+
+    帧号即真相（设计 §4A）：t = i/fps 全由句时长前缀和驱动。Playwright sync
+    走 to_thread（不阻断事件循环，同 _render_layers_async 先例）；ffmpeg
+    复用 smart_cut._run_ffmpeg。
+    """
+    import asyncio
+    from pathlib import Path as _Path
+
+    out_path = _Path(out_path)
+    frames_dir = _Path(frames_dir)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    n = await asyncio.to_thread(
+        _render_frames_sync, html, total, frames_dir, fps, width, height
+    )
+    from capabilities.video.skills.smart_cut import _run_ffmpeg
+
+    cmd = [
+        "ffmpeg", "-y",
+        "-framerate", str(fps),
+        "-i", str(frames_dir / "f_%05d.png"),
+        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart",
+        str(out_path),
+    ]
+    await _run_ffmpeg(cmd)
+    return out_path
