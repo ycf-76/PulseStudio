@@ -1,4 +1,4 @@
-"""whiteboard 场景图校验/布局/时间轴 单测（2026-11-29，Task 1-3）。"""
+﻿"""whiteboard 场景图校验/布局/时间轴 单测（2026-11-29，Task 1-3）。"""
 
 from capabilities.video.services.canvas_orchestrator import (
     KINDS, layout_stations, parse_scene,
@@ -263,3 +263,31 @@ def test_build_scene_html_concept_flow_e2e_defect():
     tl = compile_timeline(scene, boxes, starts, offs, total=3.0)
     html = build_scene_html(scene, boxes, tl, "whiteboard")  # 不抛 NameError
     assert html.count("data-eid") >= 4
+
+def test_station_geometry_box_relative():
+    """e2e 抽帧目检缺陷：SVG 形状必须是站内相对坐标（此前用画布绝对坐标
+    导致节点双重偏移出框）；标题不得竖排（nowrap）。"""
+    scene, _ = parse_scene({"theme": "whiteboard", "stations": [
+        {"kind": "title", "title": "T", "sentences": ["开场。"]},
+        {"kind": "concept", "title": "C",
+         "nodes": [{"label": "A", "say": 0}, {"label": "B", "say": 0}],
+         "links": [[0, 1]], "sentences": ["讲 A。"]},
+        {"kind": "flow", "title": "F", "steps": [{"label": "S1", "say": 0}],
+         "sentences": ["流程。"]},
+        {"kind": "code", "title": "X", "lines": ["l"], "sentences": ["代码。"]},
+        {"kind": "summary", "points": [{"text": "p", "say": 0}],
+         "sentences": ["总结。"]},
+    ]}, "T", "c")
+    boxes = layout_stations([s["kind"] for s in scene["stations"]], 3840, 2160)
+    starts, offs = flatten_starts([s["sentences"] for s in scene["stations"]],
+                                  [1.0, 1.0, 1.0, 1.0, 1.0])
+    tl = compile_timeline(scene, boxes, starts, offs, total=5.0)
+    html = build_scene_html(scene, boxes, tl, "whiteboard")
+    import re
+    # 站点容器应锚定在站点框原点（box-relative 布局）
+    assert 'class="st" style="left:' in html
+    # concept 在第 1 行第 2 列：节点圆心必须是站内相对坐标（< box.w ≈ 1152）
+    circles = re.findall(r'<circle cx="(\d+)"', html)
+    assert circles and all(float(cx) < boxes[1]["w"] for cx in circles), circles
+    # 文本不竖排：标题类 div 必须 nowrap
+    assert ".st-h" in html and "nowrap" in html

@@ -292,7 +292,7 @@ def _station_body(
 
     def heading() -> str:
         return (
-            f'<div class="st-h" style="left:{x + 48:.0f}px;top:{y + 28:.0f}px;">{title}</div>'
+            f'<div class="st-h" style="left:48px;top:28px;">{title}</div>'
         )
 
     if kind == "title":
@@ -300,17 +300,17 @@ def _station_body(
             if e.get("part") == "title":
                 parts.append(
                     f'<div class="t-title" data-eid="{e["id"]}" '
-                    f'style="left:{x + 60:.0f}px;top:{y + h * 0.30:.0f}px;">{title}</div>'
+                    f'style="left:60px;top:{h * 0.30:.0f}px;">{title}</div>'
                 )
             elif e.get("part") == "subtitle":
                 sub = _html_escape(str(st.get("subtitle", "")))
                 parts.append(
                     f'<div class="t-sub" data-eid="{e["id"]}" '
-                    f'style="left:{x + 60:.0f}px;top:{y + h * 0.30 + 110:.0f}px;">{sub}</div>'
+                    f'style="left:60px;top:{h * 0.30 + 110:.0f}px;">{sub}</div>'
                 )
         # 标题下强调笔线（静态骨架，随站可见）
         parts.append(
-            f'<svg class="st-svg" style="left:{x:.0f}px;top:{y:.0f}px;" width="{w:.0f}" height="{h:.0f}">'
+            f'<svg class="st-svg" style="left:0;top:0;" width="{w:.0f}" height="{h:.0f}">'
             f'<line x1="64" y1="{h * 0.30 + 96:.0f}" x2="{64 + w * 0.34:.0f}" y2="{h * 0.30 + 96:.0f}" '
             f'stroke="{accent}" stroke-width="7" stroke-linecap="round" fill="none"/></svg>'
         )
@@ -319,11 +319,11 @@ def _station_body(
     if kind == "concept":
         parts.append(heading())
         nodes = list(st.get("nodes") or [])
-        cy = y + h * 0.42
+        cy = h * 0.42
         r = min(56.0, w / (len(nodes) * 4 + 2)) if nodes else 40.0
         centers: list[tuple[float, float]] = []
         for j in range(len(nodes)):
-            cx = x + w * (j + 1) / (len(nodes) + 1)
+            cx = w * (j + 1) / (len(nodes) + 1)
             centers.append((cx, cy))
         svg_parts: list[str] = []
         html_parts: list[str] = []
@@ -348,7 +348,7 @@ def _station_body(
                         f'stroke="{ink}" stroke-width="5" fill="none"/>'
                     )
         return (
-            f'<svg class="st-svg" style="left:{x:.0f}px;top:{y:.0f}px;" '
+            f'<svg class="st-svg" style="left:0;top:0;" '
             f'width="{w:.0f}" height="{h:.0f}">{"".join(svg_parts)}</svg>'
             + "".join(html_parts)
         )
@@ -358,11 +358,11 @@ def _station_body(
         steps = list(st.get("steps") or [])
         n = max(len(steps), 1)
         sw = min(w * 0.8 / n, 320.0)
-        sy = y + h * 0.38
+        sy = h * 0.38
         sh = 96.0
         centers2: list[tuple[float, float]] = []
         for j in range(n):
-            cx = x + w * 0.5 + (j - (n - 1) / 2) * (sw + w * 0.8 / max(n, 1) * 0.35)
+            cx = w * 0.5 + (j - (n - 1) / 2) * (sw + w * 0.8 / max(n, 1) * 0.35)
             centers2.append((cx, sy))
         for e in elems:
             if e.get("part") == "step" and e.get("idx", 0) < len(centers2):
@@ -386,7 +386,7 @@ def _station_body(
                         f'stroke="{accent}" stroke-width="5" fill="none"/>'
                     )
         return (
-            f'<svg class="st-svg" style="left:{x:.0f}px;top:{y:.0f}px;" width="{w:.0f}" height="{h:.0f}">'
+            f'<svg class="st-svg" style="left:0;top:0;" width="{w:.0f}" height="{h:.0f}">'
             + "".join(p for p in parts if not p.startswith('<div class="st-h"'))
             + "</svg>"
             + "".join(p for p in parts if p.startswith('<div class="st-h"'))
@@ -395,7 +395,7 @@ def _station_body(
     if kind == "code":
         parts.append(heading())
         lines = list(st.get("lines") or [])
-        top0 = y + 110
+        top0 = 110
         for e in elems:
             if e.get("part") == "line" and e.get("idx", 0) < len(lines):
                 idx = e["idx"]
@@ -403,7 +403,7 @@ def _station_body(
                 hl = ' hl' if e["anim"] == "type_hl" else ""
                 parts.append(
                     f'<div class="code-line{hl}" data-eid="{e["id"]}" data-text="{txt}" '
-                    f'style="left:{x + 48:.0f}px;top:{top0 + idx * 64:.0f}px;">&nbsp;</div>'
+                    f'style="left:48px;top:{top0 + idx * 64:.0f}px;">&nbsp;</div>'
                 )
         return "".join(parts)
 
@@ -415,20 +415,20 @@ def _station_body(
                 dec = int(st.get("decimals", 0))
                 parts.append(
                     f'<div class="m-val" data-eid="{e["id"]}" data-unit="{unit}" data-value="{_html_escape(st.get("value", 0))}" '
-                    f'data-dec="{dec}" style="left:{x + 48:.0f}px;top:{y + h * 0.34:.0f}px;">'
+                    f'data-dec="{dec}" style="left:48px;top:{h * 0.34:.0f}px;">'
                     f'{"0" if dec else "0"}{unit}</div>'
                 )
         return "".join(parts)
 
     if kind == "summary":
-        top0 = y + h * 0.18
+        top0 = h * 0.18
         for e in elems:
             if e.get("part") == "point" and e.get("idx", 0) < len(st.get("points") or []):
                 idx = e["idx"]
                 txt = _html_escape(st["points"][idx]["text"])
                 parts.append(
                     f'<div class="pt-row" data-eid="{e["id"]}" '
-                    f'style="left:{x + 48:.0f}px;top:{top0 + idx * 88:.0f}px;">'
+                    f'style="left:48px;top:{top0 + idx * 88:.0f}px;">'
                     f'<span class="pt-dot"></span><span class="pt-t">{txt}</span></div>'
                 )
         return "".join(parts)
@@ -458,7 +458,7 @@ def build_scene_html(
         )
         b = boxes[i]
         stations_html.append(
-            f'<div class="st" style="left:0;top:0;width:{b["w"]:.0f}px;height:{b["h"]:.0f}px;">'
+            f'<div class="st" style="left:{b["x"]:.0f}px;top:{b["y"]:.0f}px;width:{b["w"]:.0f}px;height:{b["h"]:.0f}px;">'
             f'{body}</div>'
         )
     style = f"""
@@ -471,7 +471,7 @@ body {{ width:{viewport_w}px; height:{viewport_h}px; overflow:hidden;
   transform-origin:0 0; }}
 .st {{ position:absolute; }}
 .st-svg {{ position:absolute; left:0; top:0; overflow:visible; }}
-.st-h {{ position:absolute; font-size:46px; font-weight:800; color:{th["ink"]}; }}
+.st-h {{ position:absolute; left:48px; top:28px; font-size:46px; font-weight:800; color:{th["ink"]}; white-space:nowrap; }}
 .t-title {{ position:absolute; font-size:96px; font-weight:900; color:{th["ink"]};
   opacity:0; white-space:nowrap; }}
 .t-sub {{ position:absolute; font-size:48px; font-weight:500; color:{th["muted"]};
@@ -485,7 +485,7 @@ body {{ width:{viewport_w}px; height:{viewport_h}px; overflow:hidden;
 .code-line.hl {{ color:{th["accent"]}; }}
 .m-val {{ position:absolute; font-size:180px; font-weight:900; color:{th["accent"]};
   opacity:0; }}
-.pt-row {{ position:absolute; font-size:44px; color:{th["ink"]}; opacity:0;
+.pt-row {{ position:absolute; font-size:44px; color:{th["ink"]}; opacity:0; white-space:nowrap;
   display:flex; align-items:center; }}
 .pt-dot {{ width:22px; height:22px; border-radius:50%; background:{th["accent"]};
   display:inline-block; margin-right:22px; flex:none; }}
