@@ -156,3 +156,44 @@ def test_compile_timeline_station_without_sentences():
         [s["sentences"] for s in scene["stations"]], [1.0, 1.0, 1.0])
     tl = compile_timeline(scene, boxes, starts, offs, total=3.0)
     assert math.isclose(tl["camera"][1]["t0"], 1.0 + 0.3)  # 前站末尾+0.3
+
+# ── Task 4: build_scene_html ──
+
+from capabilities.video.services.canvas_orchestrator import build_scene_html
+
+
+def _ready():
+    scene, _ = parse_scene(None, "LangChain", "链式调用把组件串起来。")
+    kinds = [s["kind"] for s in scene["stations"]]
+    boxes = layout_stations(kinds, 3840, 2160)
+    starts, offs = flatten_starts([s["sentences"] for s in scene["stations"]],
+                                  [1.0, 1.0])
+    tl = compile_timeline(scene, boxes, starts, offs, total=2.0)
+    return scene, boxes, tl
+
+
+def test_build_scene_html_contract():
+    scene, boxes, tl = _ready()
+    html = build_scene_html(scene, boxes, tl, "whiteboard")
+    assert "__setFrame" in html
+    n_elems = sum(len(s["elements"]) for s in tl["stations"])
+    assert html.count("data-eid") >= n_elems
+    assert "pathLength" in html and "stroke-dashoffset" in html
+    # 反目标：逐帧渲染禁 CSS 动画（PPT 感复发即失败）
+    assert "animation:" not in html and "@keyframes" not in html
+    assert "#faf7f0" in html  # whiteboard 主题纸白底
+
+
+def test_build_scene_html_code_highlight():
+    scene, boxes, tl = _ready()
+    scene["stations"].append({"kind": "code", "title": "C", "language": "python",
+                              "lines": ["a=1", "b=chain(a)"], "highlight": [1],
+                              "sentences": ["代码。"]})
+    boxes = layout_stations([s["kind"] for s in scene["stations"]], 3840, 2160)
+    starts, offs = flatten_starts([s["sentences"] for s in scene["stations"]],
+                                  [1.0, 1.0, 1.0])
+    tl = compile_timeline(scene, boxes, starts, offs, total=3.0)
+    html = build_scene_html(scene, boxes, tl, "midnight")
+    assert "#faf7f0" not in html  # midnight 无纸白（preflight ruling 修正废断言）
+    assert "type_hl" in html
+    assert "<script" in html

@@ -1,4 +1,4 @@
-"""白板推演画布编排服务（2026-11-29，whiteboard mode）。
+﻿"""白板推演画布编排服务（2026-11-29，whiteboard mode）。
 
 设计文档：docs/superpowers/specs/2026-11-29-knowledge-demo-whiteboard-mode-design.md
 计划：docs/superpowers/plans/2026-11-29-knowledge-demo-whiteboard-mode.md
@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import html as _html_mod
+import json
 import math
 from typing import Any
 
@@ -246,6 +248,319 @@ def compile_timeline(
         "move_dur": move_dur,
         "grow_dur": grow_dur,
     }
+
+
+# ── 主题（设计 §5.2）——全纯色 token（SVG 渐变描边教训：禁渐变笔色）──
+
+_WB_THEME: dict[str, dict[str, str]] = {
+    "whiteboard": {
+        "body_bg": "#faf7f0",
+        "ink": "#2b2a26",
+        "accent": "#d97706",
+        "muted": "rgba(43,42,38,.55)",
+        "soft": "rgba(43,42,38,.08)",
+    },
+    "midnight": {
+        "body_bg": "#141428",
+        "ink": "#f5f5fa",
+        "accent": "#ffb84d",
+        "muted": "rgba(245,245,250,.45)",
+        "soft": "rgba(255,255,255,.06)",
+    },
+}
+
+_FONT_SANS = '"Microsoft YaHei","PingFang SC",sans-serif'
+_FONT_MONO = '"Cascadia Code","Consolas","JetBrains Mono",monospace'
+
+
+def _j(raw: Any) -> str:
+    """JSON 注入安全化（</ 转义，同 talking_head karaoke 先例）。"""
+    return json.dumps(raw, ensure_ascii=False).replace("</", "<\\/")
+
+
+def _station_body(
+    st: dict[str, Any], box: dict[str, float], elems: list[dict[str, Any]],
+    accent: str, muted: str, soft: str,
+) -> str:
+    """单站 DOM/SVG（按 timeline 元素序渲染，id 唯一真源 = timeline）。"""
+    x, y, w, h = box["x"], box["y"], box["w"], box["h"]
+    by_eid = {e["id"]: e for e in elems}
+    parts: list[str] = []
+    kind = st.get("kind")
+    title = _html_escape(str(st.get("title", "")))
+
+    def heading() -> str:
+        return (
+            f'<div class="st-h" style="left:{x + 48:.0f}px;top:{y + 28:.0f}px;">{title}</div>'
+        )
+
+    if kind == "title":
+        for e in elems:
+            if e.get("part") == "title":
+                parts.append(
+                    f'<div class="t-title" data-eid="{e["id"]}" '
+                    f'style="left:{x + 60:.0f}px;top:{y + h * 0.30:.0f}px;">{title}</div>'
+                )
+            elif e.get("part") == "subtitle":
+                sub = _html_escape(str(st.get("subtitle", "")))
+                parts.append(
+                    f'<div class="t-sub" data-eid="{e["id"]}" '
+                    f'style="left:{x + 60:.0f}px;top:{y + h * 0.30 + 110:.0f}px;">{sub}</div>'
+                )
+        # 标题下强调笔线（静态骨架，随站可见）
+        parts.append(
+            f'<svg class="st-svg" style="left:{x:.0f}px;top:{y:.0f}px;" width="{w:.0f}" height="{h:.0f}">'
+            f'<line x1="64" y1="{h * 0.30 + 96:.0f}" x2="{64 + w * 0.34:.0f}" y2="{h * 0.30 + 96:.0f}" '
+            f'stroke="{accent}" stroke-width="7" stroke-linecap="round" fill="none"/></svg>'
+        )
+        return "".join(parts)
+
+    if kind == "concept":
+        parts.append(heading())
+        nodes = list(st.get("nodes") or [])
+        cy = y + h * 0.42
+        r = min(56.0, w / (len(nodes) * 4 + 2)) if nodes else 40.0
+        centers: list[tuple[float, float]] = []
+        for j in range(len(nodes)):
+            cx = x + w * (j + 1) / (len(nodes) + 1)
+            centers.append((cx, cy))
+        svg_parts: list[str] = []
+        html_parts: list[str] = []
+        for e in elems:
+            if e.get("part") == "node" and e.get("idx", 0) < len(centers):
+                cx, cyj = centers[e["idx"]]
+                label = _html_escape(nodes[e["idx"]]["label"])
+                svg_parts.append(
+                    f'<g class="node" data-eid="{e["id"]}">'
+                    f'<circle cx="{cx:.0f}" cy="{cyj:.0f}" r="{r:.0f}" pathLength="100" '
+                    f'stroke="{ink}" stroke-width="5" fill="{soft}"/>'
+                    f'<text x="{cx:.0f}" y="{cyj + r + 40:.0f}" text-anchor="middle" '
+                    f'class="node-t">{label}</text></g>'
+                )
+            elif e.get("part") == "link":
+                a, b = int(e.get("a", 0)), int(e.get("b", 0))
+                if a < len(centers) and b < len(centers):
+                    (x1, y1), (x2, y2) = centers[a], centers[b]
+                    svg_parts.append(
+                        f'<line class="sk" data-eid="{e["id"]}" pathLength="100" '
+                        f'x1="{x1 + r:.0f}" y1="{y1:.0f}" x2="{x2 - r:.0f}" y2="{y2:.0f}" '
+                        f'stroke="{ink}" stroke-width="5" fill="none"/>'
+                    )
+        return (
+            f'<svg class="st-svg" style="left:{x:.0f}px;top:{y:.0f}px;" '
+            f'width="{w:.0f}" height="{h:.0f}">{"".join(svg_parts)}</svg>'
+            + "".join(html_parts)
+        )
+
+    if kind == "flow":
+        parts.append(heading())
+        steps = list(st.get("steps") or [])
+        n = max(len(steps), 1)
+        sw = min(w * 0.8 / n, 320.0)
+        sy = y + h * 0.38
+        sh = 96.0
+        centers2: list[tuple[float, float]] = []
+        for j in range(n):
+            cx = x + w * 0.5 + (j - (n - 1) / 2) * (sw + w * 0.8 / max(n, 1) * 0.35)
+            centers2.append((cx, sy))
+        for e in elems:
+            if e.get("part") == "step" and e.get("idx", 0) < len(centers2):
+                cx, syj = centers2[e["idx"]]
+                label = _html_escape(steps[e["idx"]]["label"])
+                parts.append(
+                    f'<g class="node" data-eid="{e["id"]}">'
+                    f'<rect x="{cx - sw / 2:.0f}" y="{syj:.0f}" width="{sw:.0f}" height="{sh:.0f}" '
+                    f'rx="14" pathLength="100" stroke="{{ink}}" stroke-width="5" fill="{soft}"/>'
+                    f'<text x="{cx:.0f}" y="{syj + sh / 2 + 12:.0f}" text-anchor="middle" '
+                    f'class="node-t">{label}</text></g>'
+                )
+            elif e.get("part") == "arrow":
+                a, b = int(e.get("a", 0)), int(e.get("b", 0))
+                if a < len(centers2) and b < len(centers2):
+                    (x1, _), (x2, _) = centers2[a], centers2[b]
+                    yy = sy + sh / 2
+                    parts.append(
+                        f'<line class="sk" data-eid="{e["id"]}" pathLength="100" '
+                        f'x1="{x1 + sw / 2 + 8:.0f}" y1="{yy:.0f}" x2="{x2 - sw / 2 - 8:.0f}" y2="{yy:.0f}" '
+                        f'stroke="{accent}" stroke-width="5" fill="none"/>'
+                    )
+        return (
+            f'<svg class="st-svg" style="left:{x:.0f}px;top:{y:.0f}px;" width="{w:.0f}" height="{h:.0f}">'
+            + "".join(p for p in parts if not p.startswith('<div class="st-h"'))
+            + "</svg>"
+            + "".join(p for p in parts if p.startswith('<div class="st-h"'))
+        )
+
+    if kind == "code":
+        parts.append(heading())
+        lines = list(st.get("lines") or [])
+        top0 = y + 110
+        for e in elems:
+            if e.get("part") == "line" and e.get("idx", 0) < len(lines):
+                idx = e["idx"]
+                txt = _html_escape(str(lines[idx])) or " "
+                hl = ' hl' if e["anim"] == "type_hl" else ""
+                parts.append(
+                    f'<div class="code-line{hl}" data-eid="{e["id"]}" data-text="{txt}" '
+                    f'style="left:{x + 48:.0f}px;top:{top0 + idx * 64:.0f}px;">&nbsp;</div>'
+                )
+        return "".join(parts)
+
+    if kind == "metric":
+        parts.append(heading())
+        for e in elems:
+            if e.get("part") == "value":
+                unit = _html_escape(str(st.get("unit", "")))
+                dec = int(st.get("decimals", 0))
+                parts.append(
+                    f'<div class="m-val" data-eid="{e["id"]}" data-unit="{unit}" data-value="{_html_escape(st.get("value", 0))}" '
+                    f'data-dec="{dec}" style="left:{x + 48:.0f}px;top:{y + h * 0.34:.0f}px;">'
+                    f'{"0" if dec else "0"}{unit}</div>'
+                )
+        return "".join(parts)
+
+    if kind == "summary":
+        top0 = y + h * 0.18
+        for e in elems:
+            if e.get("part") == "point" and e.get("idx", 0) < len(st.get("points") or []):
+                idx = e["idx"]
+                txt = _html_escape(st["points"][idx]["text"])
+                parts.append(
+                    f'<div class="pt-row" data-eid="{e["id"]}" '
+                    f'style="left:{x + 48:.0f}px;top:{top0 + idx * 88:.0f}px;">'
+                    f'<span class="pt-dot"></span><span class="pt-t">{txt}</span></div>'
+                )
+        return "".join(parts)
+
+    return "".join(parts)
+
+
+def build_scene_html(
+    scene: dict[str, Any],
+    boxes: list[dict[str, float]],
+    timeline: dict[str, Any],
+    theme: str,
+    viewport_w: int = 1920,
+    viewport_h: int = 1080,
+) -> str:
+    """确定性 setFrame 页面：无 CSS 动画（反目标），逐帧进度全由 JS 按 t
+    计算——相机关键帧插值 + 元素 stroke/fade/type/count 进度（设计 §5.3）。"""
+    th = _WB_THEME.get(theme, _WB_THEME["whiteboard"])
+    cw, ch = viewport_w * 2, viewport_h * 2
+    stations_html: list[str] = []
+    for i, stl in enumerate(timeline.get("stations", [])):
+        if i >= len(boxes) or i >= len(scene.get("stations", [])):
+            break
+        body = _station_body(
+            scene["stations"][i], boxes[i], stl["elements"],
+            th["accent"], th["muted"], th["soft"],
+        ).replace("{ink}", th["ink"])
+        b = boxes[i]
+        stations_html.append(
+            f'<div class="st" style="left:0;top:0;width:{b["w"]:.0f}px;height:{b["h"]:.0f}px;">'
+            f'{body}</div>'
+        )
+    style = f"""
+* {{ margin:0; padding:0; box-sizing:border-box; }}
+body {{ width:{viewport_w}px; height:{viewport_h}px; overflow:hidden;
+  background:{th["body_bg"]}; font-family:{_FONT_SANS}; }}
+#stage {{ position:absolute; left:0; top:0; width:{viewport_w}px; height:{viewport_h}px;
+  overflow:hidden; }}
+#canvas {{ position:absolute; left:0; top:0; width:{cw}px; height:{ch}px;
+  transform-origin:0 0; }}
+.st {{ position:absolute; }}
+.st-svg {{ position:absolute; left:0; top:0; overflow:visible; }}
+.st-h {{ position:absolute; font-size:46px; font-weight:800; color:{th["ink"]}; }}
+.t-title {{ position:absolute; font-size:96px; font-weight:900; color:{th["ink"]};
+  opacity:0; white-space:nowrap; }}
+.t-sub {{ position:absolute; font-size:48px; font-weight:500; color:{th["muted"]};
+  opacity:0; white-space:nowrap; }}
+.node text {{ font-size:36px; font-weight:700; fill:{th["ink"]}; }}
+.node {{ opacity:0; }}
+.sk {{ stroke-dasharray:100; stroke-dashoffset:100; }}
+.node circle, .node rect {{ stroke-dasharray:100; stroke-dashoffset:100; }}
+.code-line {{ position:absolute; font-family:{_FONT_MONO}; font-size:38px;
+  line-height:1.6; color:{th["ink"]}; white-space:pre; }}
+.code-line.hl {{ color:{th["accent"]}; }}
+.m-val {{ position:absolute; font-size:180px; font-weight:900; color:{th["accent"]};
+  opacity:0; }}
+.pt-row {{ position:absolute; font-size:44px; color:{th["ink"]}; opacity:0;
+  display:flex; align-items:center; }}
+.pt-dot {{ width:22px; height:22px; border-radius:50%; background:{th["accent"]};
+  display:inline-block; margin-right:22px; flex:none; }}
+"""
+    script = """
+const TL = %(tl)s;
+const EL = {};
+TL.stations.forEach(function(s){ s.elements.forEach(function(e){ EL[e.id] = e; }); });
+const $els = {};
+document.querySelectorAll('[data-eid]').forEach(function(node){
+  $els[node.dataset.eid] = node;
+});
+function clamp01(x){ return x < 0 ? 0 : (x > 1 ? 1 : x); }
+function ease(p){ return p < 0.5 ? 4*p*p*p : 1 - Math.pow(-2*p+2, 3)/2; }
+var canvasEl = document.getElementById('canvas');
+function setFrame(t){
+  var cams = TL.camera;
+  var idx = 0;
+  for (var i = 0; i < cams.length; i++) { if (cams[i].t0 <= t) idx = i; else break; }
+  var cx = cams[idx].cx, cy = cams[idx].cy, zoom = cams[idx].zoom;
+  if (idx > 0) {
+    var prev = cams[idx-1];
+    var p = ease(clamp01((t - cams[idx].t0) / (TL.move_dur || 0.7)));
+    cx = prev.cx + (cams[idx].cx - prev.cx) * p;
+    cy = prev.cy + (cams[idx].cy - prev.cy) * p;
+    zoom = prev.zoom + (cams[idx].zoom - prev.zoom) * p;
+  }
+  var tx = %(vw)s/2 - cx * zoom;
+  var ty = %(vh)s/2 - cy * zoom;
+  canvasEl.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + zoom + ')';
+  for (var id in EL) {
+    var e = EL[id];
+    var node = $els[id];
+    if (!node) continue;
+    var pp = clamp01((t - e.t0) / (e.dur || 0.5));
+    var anim = e.anim;
+    if (anim === 'fade') {
+      node.style.opacity = pp;
+      node.style.transform = 'translateY(' + (8 * (1 - pp)) + 'px)';
+    } else if (anim === 'grow' || anim === 'stroke') {
+      node.style.opacity = pp <= 0 ? 0 : 1;
+      var strokes = node.tagName === 'g'
+        ? node.querySelectorAll('[pathLength]') : [node];
+      for (var s = 0; s < strokes.length; s++) {
+        strokes[s].style.strokeDashoffset = String((1 - pp) * 100);
+      }
+    } else if (anim === 'type' || anim === 'type_hl') {
+      var full = node.dataset.text || '';
+      node.textContent = full.slice(0, Math.floor(pp * full.length));
+    } else if (anim === 'count') {
+      var v = parseFloat(node.dataset.value || '0');
+      var d = parseInt(node.dataset.dec || '0', 10);
+      node.textContent = (v * pp).toFixed(d) + (node.dataset.unit || '');
+    }
+  }
+}
+window.__setFrame = setFrame;
+setFrame(0);
+""" % {
+        "tl": _j(timeline),
+        "vw": viewport_w,
+        "vh": viewport_h,
+    }
+    # metric 值走 dataset.value（textContent 模板初值不参与计算）
+    stations_block = "".join(stations_html)
+    html_doc = (
+        '<!doctype html><html><head><meta charset="utf-8">'
+        f"<style>{style}</style></head><body>"
+        f'<div id="stage"><div id="canvas">{stations_block}</div></div>'
+        f"<script>{script}</script></body></html>"
+    )
+    return html_doc
+
+
+def _html_escape(text: str) -> str:
+    return _html_mod.escape(str(text), quote=True)
 
 
 def _clean_sentences(raw: Any) -> list[str]:
