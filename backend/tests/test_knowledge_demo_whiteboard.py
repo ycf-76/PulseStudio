@@ -1,0 +1,42 @@
+"""knowledge_demo whiteboard mode 分支单测（2026-11-29，Task 7）。"""
+
+import pytest
+
+from capabilities.video.skills.knowledge_demo import (
+    KnowledgeDemoInput,
+    KnowledgeDemoSkill,
+    _WB_PROMPT,
+)
+
+
+def test_input_mode_validation():
+    assert KnowledgeDemoInput(topic="x").mode == "slides"
+    assert KnowledgeDemoInput(topic="x", mode="whiteboard").mode == "whiteboard"
+    with pytest.raises(Exception):
+        KnowledgeDemoInput(topic="x", mode="vlog")
+
+
+def test_wb_prompt_contract():
+    assert "只输出 JSON" in _WB_PROMPT
+    for kind in ("title", "concept", "flow", "code", "metric", "summary"):
+        assert kind in _WB_PROMPT
+    assert "禁止输出坐标" in _WB_PROMPT and "{content}" in _WB_PROMPT
+
+
+@pytest.mark.asyncio
+async def test_whiteboard_ppt_path_falls_back(monkeypatch, tmp_path):
+    """whiteboard + ppt_path → 记降级 note 并走 slides（打桩不真渲染）。"""
+    skill = KnowledgeDemoSkill()
+
+    async def fake_slides(parsed, user_id, workflow_id):
+        yield {"success": True, "mode": "slides", "degradation": ["FAKE"]}
+
+    monkeypatch.setattr(skill, "_execute_slides", fake_slides)
+    chunks = []
+    async for c in skill.execute({"topic": "t", "mode": "whiteboard",
+                                  "ppt_path": "x.pptx",
+                                  "_user_id": "u", "_workflow_id": "w"}):
+        chunks.append(c)
+    assert chunks[-1]["success"] is True and chunks[-1]["mode"] == "slides"
+    assert chunks[-1]["degradation"] == [
+        "FAKE", "PPT 导入仅支持 slides 形态，已按 slides 出片"]

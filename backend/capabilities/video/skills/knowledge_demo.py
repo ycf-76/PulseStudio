@@ -22,7 +22,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.core.skill_registry import Skill, register
 from capabilities.video.services.anim_config import (
@@ -57,6 +57,17 @@ class KnowledgeDemoInput(BaseModel):
     aspect: str = Field(default="landscape", description="画幅 landscape=1920x1080 / portrait=1080x1920")
     deck_theme: str = Field(default="auto", description="幻灯片主题（透传 deck 渲染）")
     max_slides: int = Field(default=8, description="页数上限")
+    mode: str = Field(
+        default="slides",
+        description="形态 slides=分页幻灯 / whiteboard=单画布白板推演",
+    )
+
+    @field_validator("mode")
+    @classmethod
+    def _mode_ok(cls, v: str) -> str:
+        if v not in ("slides", "whiteboard"):
+            raise ValueError("mode must be slides|whiteboard")
+        return v
 
 
 # ── 纯函数（音画同步命门）──
@@ -220,6 +231,37 @@ _DEMO_PROMPT = """你是知识点讲解视频的脚本与分镜师。基于内�
 """
 
 
+# whiteboard mode 场景图 prompt（2026-11-29 设计 §5.1：站点白名单 6 kind，
+# LLM 只出站点序列+内容+句数组，坐标/动画/颜色全确定性推断）
+_WB_PROMPT = """你是知识点讲解视频的脚本与分镜师。基于内容输出"白板推演"场景图 JSON。
+
+硬性要求：
+1. 只输出 JSON，无 markdown 包裹、无解释。
+2. 结构：{"theme": "whiteboard|midnight", "stations": [...]}
+3. 站点 kind 白名单（按讲解逻辑选 2-6 个，顺序即叙述顺序）：
+   {"kind": "title", "title": str, "subtitle": str, "sentences": [str...]}
+   {"kind": "concept", "title": str, "nodes": [{"label": str, "say": int}],
+    "links": [[int, int]...], "sentences": [str...]}
+   {"kind": "flow", "title": str, "steps": [{"label": str, "say": int}],
+    "sentences": [str...]}
+   {"kind": "code", "title": str, "language": str, "lines": [str...],
+    "highlight": [int...], "sentences": [str...]}
+   {"kind": "metric", "title": str, "value": number, "unit": str,
+    "decimals": int, "sentences": [str...]}
+   {"kind": "summary", "points": [{"text": str, "say": int}],
+    "sentences": [str...]}
+4. sentences 是该站旁白句（全部站点顺序拼接即完整讲稿），每句一句完整的话。
+5. say 是站内句索引（0 起）：该元素在第几句被讲到时生长。
+6. 技术主题必须有 1 个 code 站（5-10 行真实可读代码）；有数据才加
+   metric；结尾用 summary 收束。
+7. 禁止输出坐标/颜色/HTML/动画代码/上述之外任何字段；站点 ≤6。
+8. 总时长按语速 4 字/秒估算控制在 2-4 分钟。
+
+内容：
+{content}
+"""
+
+
 def _extract_json(raw: str) -> dict[str, Any] | None:
     raw = (raw or "").strip()
     if not raw:
@@ -367,6 +409,30 @@ class KnowledgeDemoSkill(Skill):
     async def execute(self, params: dict[str, Any]) -> Any:
         parsed = KnowledgeDemoInput(**params)
         user_id, workflow_id = resolve_owner(params)
+        if parsed.mode == "whiteboard" and not parsed.ppt_path:
+            async for chunk in self._execute_whiteboard(parsed, user_id, workflow_id):
+                yield chunk
+            return
+        if parsed.mode == "whiteboard":
+            # whiteboard × ppt_path：设计 §8.1 → 回退 slides 并记降级 note
+            # （PPT→白板场景图重建是后续独立任务；note 在 slides 降级之后追加）
+            chunks: list[dict[str, Any]] = []
+            async for chunk in self._execute_slides(parsed, user_id, workflow_id):
+                chunks.append(chunk)
+            if chunks and isinstance(chunks[-1], dict):
+                last = chunks[-1]
+                deg = list(last.get("degradation") or [])
+                deg.append("PPT 导入仅支持 slides 形态，已按 slides 出片")
+                chunks[-1] = {**last, "degradation": deg, "mode": "slides"}
+            for chunk in chunks:
+                yield chunk
+            return
+        async for chunk in self._execute_slides(parsed, user_id, workflow_id):
+            yield chunk
+
+    async def _execute_slides(
+        self, parsed: KnowledgeDemoInput, user_id: Any, workflow_id: Any
+    ) -> Any:
         landscape = parsed.aspect != "portrait"
         width, height = (1920, 1080) if landscape else (1080, 1920)
 
@@ -555,6 +621,138 @@ class KnowledgeDemoSkill(Skill):
                     "data": {**chunk.get("data", {}), "degradation": degradation},
                 }
             yield chunk
+
+    async def _execute_whiteboard(
+        self, parsed: KnowledgeDemoInput, user_id: Any, workflow_id: Any
+    ) -> Any:
+        """whiteboard mode：单画布白板推演（2026-11-29 whiteboard 设计）。
+
+        LLM 场景图 → parse_scene 校验/兜底 → 逐句 TTS（复用）→ 句前缀和
+        → 蛇形布局 → 时间轴编译 → build_scene_html → render_canvas_video
+        逐帧渲染 → 旁白拼接 + plan_whiteboard_sfx → compose 合流出片。
+        时间轴完全由句时长驱动（帧号即真相），无翻页/无 CSS 动画。
+        """
+        from capabilities.video.services.canvas_orchestrator import (
+            build_scene_html,
+            compile_timeline,
+            compose_whiteboard_video,
+            flatten_starts,
+            layout_stations,
+            parse_scene,
+            plan_whiteboard_sfx,
+            render_canvas_video,
+        )
+
+        width, height = (
+            (1920, 1080) if parsed.aspect != "portrait" else (1080, 1920)
+        )
+        degradation: list[str] = []
+        scope_dir = scoped_dir(_OUTPUT_DIR / "knowledge_demo", user_id, workflow_id)
+        work_dir = scope_dir / "build"
+        work_dir.mkdir(parents=True, exist_ok=True)
+
+        # ── 1) LLM 场景图 → 白名单校验/兜底 ──
+        content = parsed.transcript.strip() or parsed.topic.strip()
+        if not content:
+            yield {"success": False,
+                   "error": "knowledge_demo requires topic/transcript"}
+            return
+        raw = None
+        llm = _resolve_llm()
+        if llm is not None:
+            from app.adapters.llm_base import llm_prompt_to_text
+
+            raw = _extract_json(
+                await llm_prompt_to_text(
+                    llm, _WB_PROMPT.format(content=content[:8000])
+                )
+            )
+        scene, notes = parse_scene(raw, parsed.topic, content)
+        degradation.extend(notes)
+        stations = scene["stations"]
+        theme = scene["theme"]
+        yield {
+            "event": "scene_ready",
+            "data": {"stations": len(stations), "theme": theme},
+            "message": f"白板脚本就绪（{len(stations)} 站）",
+        }
+
+        # ── 2) 逐句 TTS（复用链）→ 句前缀和 ──
+        stations_sentences = [list(s.get("sentences") or []) for s in stations]
+        sentences = [
+            str(x) for page in stations_sentences for x in page if str(x).strip()
+        ]
+        if not sentences:
+            yield {"success": False, "error": "script has no narration sentences"}
+            return
+        tts_dir = work_dir / "tts"
+        sent_durs, tts_notes = await synthesize_sentences(
+            sentences, tts_dir, parsed.voice
+        )
+        degradation.extend(tts_notes)
+        total = float(sum(sent_durs))
+        if total <= 0:
+            yield {
+                "event": "tts_failed",
+                "data": {"notes": degradation},
+                "message": "TTS 全部失败，无法出片",
+            }
+            yield {"success": False, "error": "all sentence TTS failed"}
+            return
+        starts, offs = flatten_starts(stations_sentences, sent_durs)
+        yield {
+            "event": "tts_done",
+            "data": {
+                "sentences": len(sentences),
+                "duration": total,
+                "degradation": degradation,
+            },
+            "message": "旁白合成完成",
+        }
+
+        # ── 3) L1/L4 → 生长/镜头时长系数（设计 §8.5）──
+        hints = parse_style_hints(parsed.style_hints)
+        preset = str(hints.get("preset") or parsed.preset)
+        coef = {"slow": 1.5, "fast": 0.7}.get(preset, 1.0)
+        grow_dur = 0.5 * coef
+        move_dur = 0.7 * coef
+
+        # ── 4) 布局 → 时间轴 → HTML → 逐帧渲染 ──
+        boxes = layout_stations(
+            [s["kind"] for s in stations], width * 2, height * 2
+        )
+        tl = compile_timeline(
+            scene, boxes, starts, offs, total,
+            grow_dur=grow_dur, move_dur=move_dur,
+        )
+        html = build_scene_html(
+            scene, boxes, tl, theme, viewport_w=width, viewport_h=height
+        )
+        canvas = work_dir / "canvas.mp4"
+        await render_canvas_video(
+            html, tl["total"], canvas, work_dir / "frames",
+            width=width, height=height,
+        )
+        yield {
+            "event": "canvas_rendered",
+            "data": {"duration": tl["total"]},
+            "message": "画布渲染完成",
+        }
+
+        # ── 5) 旁白拼接 + SFX → 合流出片 ──
+        narration = work_dir / "narration_full.mp3"
+        await _concat_audio(sorted(tts_dir.glob("n_*.mp3")), narration)
+        out_path = scope_dir / "whiteboard.mp4"
+        await compose_whiteboard_video(
+            canvas, narration, plan_whiteboard_sfx(tl), out_path
+        )
+        yield {
+            "success": True,
+            "output": str(out_path),
+            "duration": tl["total"],
+            "degradation": degradation,
+            "mode": "whiteboard",
+        }
 
 
 async def _render_layers_async(
