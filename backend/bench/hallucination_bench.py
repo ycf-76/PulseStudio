@@ -93,6 +93,13 @@ class Seed:
     context_length: str = ""
     expected_tools: list[str] = field(default_factory=list)
     notes: str = ""
+    # ===== 多维度评测扩展字段（声明式 grader 期望，向后兼容默认值）=====
+    tool_match_mode: str = "superset"  # strict|unordered|subset|superset
+    forbidden_tools: list[str] = field(default_factory=list)
+    expected_artifacts: list[str] = field(default_factory=list)
+    qa_only: bool = False
+    judge_rubric: str = ""
+    stability_trials: int = 0
 
 
 @dataclass
