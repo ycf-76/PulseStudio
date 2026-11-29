@@ -469,7 +469,7 @@ body {{ width:{viewport_w}px; height:{viewport_h}px; overflow:hidden;
   overflow:hidden; }}
 #canvas {{ position:absolute; left:0; top:0; width:{cw}px; height:{ch}px;
   transform-origin:0 0; }}
-.st {{ position:absolute; }}
+.st {{ position:absolute; overflow:hidden; }}
 .st-svg {{ position:absolute; left:0; top:0; overflow:visible; }}
 .st-h {{ position:absolute; left:48px; top:28px; font-size:46px; font-weight:800; color:{th["ink"]}; white-space:nowrap; }}
 .t-title {{ position:absolute; font-size:96px; font-weight:900; color:{th["ink"]};

@@ -291,3 +291,14 @@ def test_station_geometry_box_relative():
     assert circles and all(float(cx) < boxes[1]["w"] for cx in circles), circles
     # 文本不竖排：标题类 div 必须 nowrap
     assert ".st-h" in html and "nowrap" in html
+
+import re
+
+def test_station_clip_no_bleed():
+    """e2e 目检：相邻站内容渗入视口边缘 — 站点容器必须裁剪越框内容。"""
+    scene, _ = parse_scene(None, "T", "c")
+    boxes = layout_stations([s["kind"] for s in scene["stations"]], 3840, 2160)
+    starts, offs = flatten_starts([s["sentences"] for s in scene["stations"]], [1.0, 1.0])
+    tl = compile_timeline(scene, boxes, starts, offs, total=2.0)
+    html = build_scene_html(scene, boxes, tl, "whiteboard")
+    assert re.search(r"\.st \{[^}]*overflow:hidden", html), "站点容器必须裁剪越框内容"
