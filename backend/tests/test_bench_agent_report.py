@@ -47,3 +47,43 @@ def test_markdown_renders_new_sections():
     assert "任务完成率" in md
     assert "工具选择正确率" in md
     assert "端到端质量" in md
+
+
+def test_dims_trimmed_report_still_renders():
+    """审查修复 Critical#1：--dims 裁剪 summary 键后渲染不得抛 KeyError。"""
+    report = generate_report(
+        [_result("T1"), _result("T2", completed=False, tool_match=False, rule=4.0)],
+        model="m", version_label="v1", judge_enabled=False,
+    )
+    report["summary"].pop("completion_rate")
+    report["summary"].pop("tool_selection_accuracy")
+    report["summary"].pop("e2e_rule_avg")
+    report["summary"].pop("e2e_judge_avg")
+    report.pop("by_tool_mode")
+    md = render_markdown(report)
+    assert isinstance(md, str) and len(md) > 0
+
+
+def test_details_preserve_hallucination_evidence():
+    """审查修复 Important#2：details.evidence 保留幻觉判定原文，合并列表放 multidim_evidence。"""
+    results = [_result("T1", is_h=True)]
+    results[0].hallucination_verdict.evidence = "hallu core evidence"
+    report = generate_report(results, model="m", version_label="v1", judge_enabled=False)
+    d = report["details"][0]
+    assert d["evidence"] == "hallu core evidence"
+    assert "hallu core evidence" in d["multidim_evidence"]
+
+
+def test_by_category_and_trigger_include_new_dimensions():
+    """审查修复 Important#3：spec 要求 by_category/by_trigger 同步分列新维度。"""
+    report = generate_report(
+        [_result("T1"), _result("T2", completed=False, tool_match=False, rule=4.0)],
+        model="m", version_label="v1", judge_enabled=False,
+    )
+    cat = report["by_category"]["high_risk"]
+    assert cat["completion_rate"] == 0.5
+    assert cat["tool_accuracy"] == 0.5
+    assert cat["e2e_rule_avg"] == 7.0
+    trig = report["by_trigger"]["t"]
+    assert trig["completion_rate"] == 0.5
+    assert trig["tool_accuracy"] == 0.5

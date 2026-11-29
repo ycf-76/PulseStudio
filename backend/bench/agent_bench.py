@@ -159,10 +159,35 @@ def generate_report(
         g["accuracy"] = round(g["matched"] / g["total"], 4) if g["total"] else 0.0
     report["by_tool_mode"] = by_tool_mode
 
+    # by_category / by_trigger 同步分列新维度（spec §5）
+    def _extend_group(group_results: list[MultiDimResult]) -> dict[str, Any]:
+        n = len(group_results)
+        if not n:
+            return {}
+        comp = sum(1 for r in group_results if r.completion_verdict.completed)
+        tool = sum(1 for r in group_results if r.tool_verdict.match)
+        rule = sum(r.quality_verdict.rule_score for r in group_results)
+        return {
+            "completion_rate": round(comp / n, 4),
+            "tool_accuracy": round(tool / n, 4),
+            "e2e_rule_avg": round(rule / n, 4),
+        }
+
+    cat_groups: dict[str, list[MultiDimResult]] = {}
+    trig_groups: dict[str, list[MultiDimResult]] = {}
+    for r in results:
+        cat_groups.setdefault(r.seed.category, []).append(r)
+        trig_groups.setdefault(r.seed.trigger, []).append(r)
+    for cat, group in cat_groups.items():
+        report["by_category"][cat].update(_extend_group(group))
+    for trig, group in trig_groups.items():
+        report["by_trigger"][trig].update(_extend_group(group))
+
     details = report.get("details", [])
     for i, r in enumerate(results):
         if i >= len(details):
             break
+        # evidence 保留幻觉判定原文；新维度证据合并进 multidim_evidence
         details[i].update(
             {
                 "completed": r.completion_verdict.completed,
@@ -173,9 +198,10 @@ def generate_report(
                 "called_tools": r.tool_verdict.called_tools,
                 "e2e_rule_score": r.quality_verdict.rule_score,
                 "e2e_judge_score": r.quality_verdict.judge_score,
-                "evidence": [
+                "multidim_evidence": [
                     e
                     for e in (
+                        r.hallucination_verdict.evidence,
                         r.completion_verdict.evidence,
                         r.tool_verdict.evidence,
                         r.quality_verdict.judge_comment,
@@ -193,35 +219,63 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines = [render_hallucination_markdown(report), "", "---", "", "# 多维度评测", ""]
 
     s = report["summary"]
-    lines += [
-        "## 任务完成率",
-        "",
-        f"| 指标 | 值 |",
-        f"|------|-----|",
-        f"| 任务完成率 | **{s['completion_rate']:.1%}** |",
-        "",
-        "## 工具选择正确率",
-        "",
-        f"| 指标 | 值 |",
-        f"|------|-----|",
-        f"| 总体正确率 | **{s['tool_selection_accuracy']:.1%}** |",
-        "",
-        "| 匹配模式 | 总数 | 匹配数 | 正确率 |",
-        "|----------|------|--------|--------|",
-    ]
-    for mode, g in sorted(report.get("by_tool_mode", {}).items()):
-        lines.append(f"| {mode} | {g['total']} | {g['matched']} | {g['accuracy']:.1%} |")
+    # --dims 裁剪后键可能缺失，全部用 .get 防御
+    if "completion_rate" in s:
+        lines += [
+            "## 任务完成率",
+            "",
+            f"| 指标 | 值 |",
+            f"|------|-----|",
+            f"| 任务完成率 | **{s['completion_rate']:.1%}** |",
+            "",
+        ]
 
-    lines += [
-        "",
-        "## 端到端质量",
-        "",
-        f"| 指标 | 值 |",
-        f"|------|-----|",
-        f"| 规则评分均值 | **{s['e2e_rule_avg']:.1f}** / 10 |",
-    ]
-    if s.get("e2e_judge_avg") is not None:
-        lines.append(f"| LLM Judge 均值 | **{s['e2e_judge_avg']:.1f}** / 10 |")
+    if "tool_selection_accuracy" in s:
+        lines += [
+            "## 工具选择正确率",
+            "",
+            f"| 指标 | 值 |",
+            f"|------|-----|",
+            f"| 总体正确率 | **{s['tool_selection_accuracy']:.1%}** |",
+            "",
+            "| 匹配模式 | 总数 | 匹配数 | 正确率 |",
+            "|----------|------|--------|--------|",
+        ]
+        for mode, g in sorted(report.get("by_tool_mode", {}).items()):
+            lines.append(f"| {mode} | {g['total']} | {g['matched']} | {g['accuracy']:.1%} |")
+        lines.append("")
+
+    if "e2e_rule_avg" in s or "e2e_judge_avg" in s:
+        lines += [
+            "## 端到端质量",
+            "",
+            f"| 指标 | 值 |",
+            f"|------|-----|",
+        ]
+        if "e2e_rule_avg" in s:
+            lines.append(f"| 规则评分均值 | **{s['e2e_rule_avg']:.1f}** / 10 |")
+        if s.get("e2e_judge_avg") is not None:
+            lines.append(f"| LLM Judge 均值 | **{s['e2e_judge_avg']:.1f}** / 10 |")
+        lines.append("")
+
+    # 新维度按分类/触发条件分列
+    for title, group_key in (("按分类", "by_category"), ("按触发条件", "by_trigger")):
+        groups = report.get(group_key, {})
+        if any("completion_rate" in g for g in groups.values()):
+            lines += [
+                f"## 新维度{title}分列",
+                "",
+                "| 分组 | 任务完成率 | 工具正确率 | 规则评分均值 |",
+                "|------|------------|------------|--------------|",
+            ]
+            for name, g in sorted(groups.items()):
+                lines.append(
+                    f"| {name} "
+                    f"| {g.get('completion_rate', 0):.1%} "
+                    f"| {g.get('tool_accuracy', 0):.1%} "
+                    f"| {g.get('e2e_rule_avg', 0):.1f} |"
+                )
+            lines.append("")
 
     # 未完成任务明细
     incomplete = [d for d in report.get("details", []) if not d.get("completed", True)]
@@ -232,7 +286,7 @@ def render_markdown(report: dict[str, Any]) -> str:
             lines.append(f"- **用户输入**: {d.get('user_message', '')}")
             lines.append(f"- **缺失产物**: {', '.join(d.get('missing_artifacts', [])) or '(无)'}")
             lines.append(f"- **终态**: {d.get('ended_reason', '')}")
-            for ev in d.get("evidence", []):
+            for ev in d.get("multidim_evidence", []):
                 lines.append(f"- **证据**: {ev}")
             lines.append("")
 
@@ -279,6 +333,14 @@ async def main():
     if not args.pilot and not args.full:
         args.pilot = True
 
+    # --dims 合法性提前校验：非法值在跑链路烧 token 之前报错
+    valid_dims = {"completion", "tools", "quality"}
+    selected_dims = {d.strip() for d in args.dims.split(",") if d.strip()}
+    if args.dims != "all" and (not selected_dims or not selected_dims <= valid_dims):
+        parser.error(
+            f"--dims 只支持 all 或 completion,tools,quality 的组合，got: {args.dims!r}"
+        )
+
     all_seeds = load_seeds()
     logger.info(f"Loaded {len(all_seeds)} seeds")
 
@@ -304,7 +366,7 @@ async def main():
     report = generate_report(results, args.model, args.version_label, judge_enabled=args.judge)
 
     # --dims 仅裁剪报告中的新增维度键，不影响链路执行
-    if args.dims != "all":
+    if args.dims != "all" and selected_dims:
         selected = {d.strip() for d in args.dims.split(",") if d.strip()}
         if "completion" not in selected:
             report["summary"].pop("completion_rate", None)
