@@ -87,3 +87,72 @@ def test_layout_portrait():
         assert 0 <= b["x"] and b["x"] + b["w"] <= 2160
         assert 0 <= b["y"] and b["y"] + b["h"] <= 3840
     assert boxes[0]["y"] < boxes[2]["y"]  # 纵向蛇形
+
+# ── Task 3: compile_timeline ──
+
+import math
+
+from capabilities.video.services.canvas_orchestrator import (
+    compile_timeline, ease, elem_progress, flatten_starts,
+)
+
+
+def test_ease_and_progress():
+    assert ease(0) == 0 and ease(1) == 1
+    assert abs(ease(0.5) - 0.5) < 1e-9
+    assert elem_progress(-1, 0, 1) == 0
+    assert elem_progress(5, 0, 1) == 1
+    assert math.isclose(elem_progress(0.5, 0, 1), 0.5)
+
+
+def test_flatten_starts():
+    starts, offs = flatten_starts([["a", "b"], ["c"]], [1.0, 2.0, 3.0])
+    assert offs == [0, 2]
+    assert starts[0] == 0.0 and math.isclose(starts[1], 1.0) and math.isclose(starts[2], 3.0)
+
+
+def _scene3():
+    return {"theme": "whiteboard", "stations": [
+        {"kind": "title", "title": "T", "sentences": ["句零。"]},
+        {"kind": "concept", "title": "C",
+         "nodes": [{"label": "A", "say": 0}, {"label": "B", "say": 1}],
+         "links": [[0, 1]], "sentences": ["讲 A。", "讲 B。"]},
+        {"kind": "code", "title": "X", "lines": ["l0", "l1", "l2"],
+         "highlight": [1], "sentences": ["看代码。", "重点这行。"]},
+    ]}
+
+
+def test_compile_timeline_camera_and_elements():
+    scene = _scene3()
+    kinds = [s["kind"] for s in scene["stations"]]
+    boxes = layout_stations(kinds, 3840, 2160)
+    durs = [1.0, 1.0, 1.0, 1.0]
+    starts, offs = flatten_starts([s["sentences"] for s in scene["stations"]], durs)
+    tl = compile_timeline(scene, boxes, starts, offs, total=sum(durs))
+    assert tl["camera"][0]["t0"] == 0
+    assert tl["move_dur"] == 0.7  # preflight ruling：JS 插值窗随输出携带
+    assert math.isclose(tl["camera"][1]["t0"], 1.0)   # 站 1 首句全局起点
+    assert math.isclose(tl["camera"][2]["t0"], 3.0)
+    st1 = tl["stations"][1]["elements"]
+    n_a = next(e for e in st1 if e["id"] == "s1-0")
+    n_b = next(e for e in st1 if e["id"] == "s1-1")
+    assert math.isclose(n_a["t0"], 1.0) and math.isclose(n_b["t0"], 2.0)
+    link = next(e for e in st1 if e["anim"] == "stroke")
+    assert math.isclose(link["t0"], n_b["t0"] + 0.3)
+    # code 行均摊在站窗 [3.0, 4.0)
+    st2 = tl["stations"][2]["elements"]
+    t0s = [e["t0"] for e in st2]
+    assert t0s == sorted(t0s) and len({round(t, 6) for t in t0s}) == 3
+    assert any(e["anim"] == "type_hl" for e in st2)
+    assert tl["total"] >= 4.0
+
+
+def test_compile_timeline_station_without_sentences():
+    scene = _scene3()
+    scene["stations"][1]["sentences"] = []  # 站 1 无句
+    kinds = [s["kind"] for s in scene["stations"]]
+    boxes = layout_stations(kinds, 3840, 2160)
+    starts, offs = flatten_starts(
+        [s["sentences"] for s in scene["stations"]], [1.0, 1.0, 1.0])
+    tl = compile_timeline(scene, boxes, starts, offs, total=3.0)
+    assert math.isclose(tl["camera"][1]["t0"], 1.0 + 0.3)  # 前站末尾+0.3

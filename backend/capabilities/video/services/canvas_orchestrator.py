@@ -72,6 +72,182 @@ def layout_stations(
     return boxes
 
 
+def ease(p: float) -> float:
+    """cubic ease-in-out（设计 §4B：镜头插值缓动）。p 不裁剪由调用方保证。"""
+    if p < 0.5:
+        return 4.0 * p * p * p
+    return 1.0 - ((-2.0 * p + 2.0) ** 3) / 2.0
+
+
+def elem_progress(t: float, t0: float, dur: float) -> float:
+    """元素生长进度 clamp01((t-t0)/dur)。"""
+    if dur <= 0:
+        return 1.0 if t >= t0 else 0.0
+    p = (t - t0) / dur
+    return 0.0 if p < 0 else (1.0 if p > 1 else p)
+
+
+def flatten_starts(
+    stations_sentences: list[list[str]], sent_durs: list[float]
+) -> tuple[list[float], list[int]]:
+    """逐站句数组 → (全局句起点前缀和, 每站首句全局索引)。
+
+    空句跳过；durs 缺失按 0（对齐 aggregate_page_durations 规则）；
+    无句站的 offset = 当时扁平索引（compile_timeline 据此判空站）。
+    """
+    starts: list[float] = []
+    offsets: list[int] = []
+    acc = 0.0
+    for page in stations_sentences:
+        offsets.append(len(starts))
+        for _s in page:
+            if not str(_s or "").strip():
+                continue
+            starts.append(acc)
+            d = sent_durs[len(starts) - 1] if len(starts) - 1 < len(sent_durs) else 0.0
+            acc += float(d)
+    return starts, offsets
+
+
+def _station_sentence_count(station_offsets: list[int], i: int, n_flat: int) -> bool:
+    """站 i 是否有句（offset 与下一站/扁平末尾比较）。"""
+    nxt = station_offsets[i + 1] if i + 1 < len(station_offsets) else n_flat
+    return station_offsets[i] < nxt
+
+
+def compile_timeline(
+    scene: dict[str, Any],
+    boxes: list[dict[str, float]],
+    sent_starts: list[float],
+    station_offsets: list[int],
+    total: float,
+    grow_dur: float = 0.5,
+    move_dur: float = 0.7,
+) -> dict[str, Any]:
+    """场景图 + 布局 + 句起点 → 时间轴（镜头关键帧 + 元素生长时刻）。
+
+    纯函数（设计 §5.3）。camera 每站一帧 {t0, cx, cy, zoom}：t0 = 该站首句
+    全局起点（站 0 强制 0；无句站 = 下一有句站首句起点 +0.3，末站用
+    total+0.3）；zoom = fit 站点框（视口 0.9 利用率）；move_dur 随输出携带
+    （preflight ruling：JS 插值窗与 preset 系数联动）。元素 t0 按句 say 索引
+    解析；code 行在站时间窗内均摊。
+    """
+    if not boxes:
+        return {"camera": [], "stations": [], "total": max(0.0, total),
+                "move_dur": move_dur, "grow_dur": grow_dur}
+    canvas_w = max(b["x"] + b["w"] for b in boxes)
+    canvas_h = max(b["y"] + b["h"] for b in boxes)
+    vp_w, vp_h = canvas_w / 2, canvas_h / 2
+    n_flat = len(sent_starts)
+    n_st = len(boxes)
+    has = [_station_sentence_count(station_offsets, i, n_flat) for i in range(n_st)]
+
+    def next_sent_t(i: int) -> float | None:
+        for j in range(i + 1, n_st):
+            if has[j]:
+                return sent_starts[station_offsets[j]]
+        return None
+
+    camera: list[dict[str, float]] = []
+    for i, box in enumerate(boxes):
+        if i == 0:
+            t0 = 0.0
+        elif has[i] and station_offsets[i] < n_flat:
+            t0 = float(sent_starts[station_offsets[i]])
+        else:
+            nxt = next_sent_t(i)
+            t0 = (float(nxt) if nxt is not None else float(total)) + 0.3
+        camera.append({
+            "t0": t0,
+            "cx": box["x"] + box["w"] / 2,
+            "cy": box["y"] + box["h"] / 2,
+            "zoom": min(vp_w * 0.9 / max(box["w"], 1e-6),
+                        vp_h * 0.9 / max(box["h"], 1e-6)),
+        })
+
+    def base_t(i: int) -> float:
+        return camera[i]["t0"]
+
+    def say_t(i: int, say: int) -> float:
+        """站 i 第 say 句的全局起点；越界回退站基线。"""
+        if has[i]:
+            gi = station_offsets[i] + max(0, int(say))
+            end = station_offsets[i + 1] if i + 1 < n_st else n_flat
+            if gi < end:
+                return float(sent_starts[gi])
+        return base_t(i)
+
+    out_stations: list[dict[str, Any]] = []
+    max_end = 0.0
+
+    for i, st in enumerate(scene.get("stations", [])):
+        if i >= n_st:
+            break
+        kind = st.get("kind")
+        elems: list[dict[str, Any]] = []
+        n = 0  # 站内元素序号（id 后缀）
+
+        def emit(anim: str, t0: float, dur: float, extra: dict | None = None) -> None:
+            nonlocal n, max_end
+            el = {"id": f"s{i}-{n}", "anim": anim, "t0": t0, "dur": dur}
+            if extra:
+                el.update(extra)
+            elems.append(el)
+            n += 1
+            max_end = max(max_end, t0 + dur)
+
+        if kind == "title":
+            emit("fade", base_t(i), grow_dur, {"part": "title"})
+            if str(st.get("subtitle", "")).strip():
+                emit("fade", base_t(i) + 0.4, grow_dur, {"part": "subtitle"})
+        elif kind == "concept":
+            node_t: list[float] = []
+            for node in st.get("nodes") or []:
+                t0 = say_t(i, node.get("say", 0))
+                node_t.append(t0)
+                emit("grow", t0, grow_dur, {"part": "node", "idx": len(node_t) - 1})
+            for a, b in st.get("links") or []:
+                if a < len(node_t) and b < len(node_t):
+                    emit("stroke", max(node_t[a], node_t[b]) + 0.3, grow_dur,
+                         {"part": "link", "a": a, "b": b})
+        elif kind == "flow":
+            step_t: list[float] = []
+            for step in st.get("steps") or []:
+                t0 = say_t(i, step.get("say", 0))
+                step_t.append(t0)
+                emit("grow", t0, grow_dur, {"part": "step", "idx": len(step_t) - 1})
+            for k in range(len(step_t) - 1):
+                emit("stroke", max(step_t[k], step_t[k + 1]) + 0.3, grow_dur,
+                     {"part": "arrow", "a": k, "b": k + 1})
+        elif kind == "code":
+            span_start = base_t(i)
+            span_end = camera[i + 1]["t0"] if i + 1 < n_st else max(total, base_t(i) + 1.0)
+            span = max(span_end - span_start, 0.2)
+            lines = list(st.get("lines") or [])
+            n_lines = max(len(lines), 1)
+            hl = set(st.get("highlight") or [])
+            for k in range(len(lines)):
+                emit("type_hl" if k in hl else "type",
+                     span_start + k / n_lines * span, span / n_lines,
+                     {"part": "line", "idx": k})
+        elif kind == "metric":
+            emit("count", base_t(i), grow_dur * 2, {"part": "value"})
+        elif kind == "summary":
+            for j, point in enumerate(st.get("points") or []):
+                emit("grow", say_t(i, point.get("say", 0)), grow_dur,
+                     {"part": "point", "idx": j})
+        out_stations.append({"index": i, "elements": elems})
+
+    last_start = float(sent_starts[-1]) if sent_starts else 0.0
+    return {
+        "camera": camera,
+        "stations": out_stations,
+        "total": max(float(total), last_start + grow_dur, max_end),
+        "move_dur": move_dur,
+        "grow_dur": grow_dur,
+    }
+
+
 def _clean_sentences(raw: Any) -> list[str]:
     """sentences 字符串化过滤空（LLM 字段防御，同 deck 先例）。"""
     if not isinstance(raw, list):
