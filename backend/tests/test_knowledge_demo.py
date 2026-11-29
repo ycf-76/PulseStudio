@@ -65,7 +65,11 @@ async def test_sentence_tts_failure_degrades(tmp_path, monkeypatch):
         return None
 
     monkeypatch.setattr(kd, "_synthesize_sentence", fake_synth)
-    monkeypatch.setattr(kd, "_probe_sentence_duration", lambda p: 1.5)
+
+    async def fake_probe(p):
+        return 1.5
+
+    monkeypatch.setattr(kd, "_probe_sentence_duration", fake_probe)
     durs, notes = await kd.synthesize_sentences(
         ["好句一", "坏句", "好句二"], tmp_path, voice="x"
     )
@@ -89,8 +93,8 @@ async def test_probe_runs_in_thread_not_loop(tmp_path, monkeypatch):
     """C1：probe 必须跑在线程（asyncio.run 在事件循环内必挂）。"""
     from capabilities.video.skills import knowledge_demo as kd
 
-    def fake_probe_duration(path):
-        """与真实签名一致：同步函数，ffprobe 子进程返回 float。"""
+    async def fake_probe_duration(path):
+        """与真实签名一致：async def probe_duration（silence_detect L271）。"""
         return 1.5
 
     async def fake_synth(text, output_path, voice):

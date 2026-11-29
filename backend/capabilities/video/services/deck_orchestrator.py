@@ -599,10 +599,23 @@ def _slide_html(
         )
     )
     body_bg_css = "transparent" if transparent else t["body_bg"]
-    # 结构化块（知识点动态演示）：块 HTML/CSS（层选择器内处理可见性）
+    # 结构化块（知识点动态演示）：块 HTML/CSS（层选择器内处理可见性）。
+    # compact：横屏 1080 高画幅 → 标题/要点卡收紧，防块容器溢出视口
+    # （LangChain 出片抽帧实证：不收紧时 chart/flow/metric 全部不可见）。
+    compact = page_h <= 1200
     block_html, block_css = _slide_blocks_html(
-        blocks or {}, t, only_layer, max(page_w - 220, 320)
+        blocks or {}, t, only_layer, max(page_w - 220, 320), compact
     )
+    if blocks:
+        block_css += (
+            ".fg.has-blocks { padding-top:16px; justify-content:flex-start; }\n"
+            ".fg.has-blocks .accent { margin:0 0 22px; }\n"
+            ".fg.has-blocks h1 { font-size:64px; margin:26px 0 26px; }\n"
+            ".fg.has-blocks .bullet { padding:18px 30px; margin-bottom:16px;"
+            " border-radius:16px; }\n"
+            ".fg.has-blocks .bullet p { font-size:36px; line-height:1.4; }\n"
+            ".fg.has-blocks .dot { width:11px; height:11px; margin-top:15px; }\n"
+        )
 
     # 10.26：配图 → 全屏背景（base64 内嵌，set_content 可加载）+
     # 主题罩层 + 文字浮层；文件缺失/无图 → 纯文字版式（CSS 一并去除）
@@ -753,7 +766,7 @@ h1 {{ font-size:96px; line-height:1.28; font-weight:900;
   color:{t["muted_color"]}; letter-spacing:4px; }}
 {block_css}
 </style></head><body>
-{bg}<div class="fg">
+{bg}<div class="fg{' has-blocks' if blocks else ''}">
 {head}
 {body}
 {block_html}
@@ -771,6 +784,7 @@ def _slide_blocks_html(
     t: dict[str, Any],
     only_layer: str | None,
     content_w: int,
+    compact: bool = False,
 ) -> tuple[str, str]:
     """结构化块 HTML/CSS（确定性，零 LLM）— chart/flow/metric。
 
@@ -779,14 +793,21 @@ def _slide_blocks_html(
     占位；"__blank__"（metric 帧前导）→ 全隐透明。
     flow 节点坐标由 python 固定网格计算（容器内绝对定位），连线为
     SVG 直线（同坐标体系），节点/连线分属独立层实现逐节点点亮。
+    compact（横屏 1080 高画幅）：块高收紧防溢出——竖屏 1920 高不触发，
+    实测实证（LangChain 出片抽帧）：不收紧时块容器被要点卡挤出视口。
     Returns (html, css)。
     """
     sel = only_layer
     html_parts: list[str] = []
     css_parts: list[str] = []
     accent = t["accent_bg"]
+    # SVG 专用纯色：accent_bg 是 CSS 渐变串，stroke/fill 不认渐变 →
+    # 回退黑色在深底不可见（LangChain 出片抽帧实证）；dot_color 为主题纯色
+    solid = t.get("dot_color") or "#ffb84d"
     muted = t["muted_color"]
     bullet_bg = t["bullet_bg"]
+    chart_h = 280 if compact else 520
+    blk_mt = 20 if compact else 48
 
     if "chart" in blocks:
         ch = dict(blocks["chart"])
@@ -795,25 +816,26 @@ def _slide_blocks_html(
         if str(ch.get("kind", "bar")) == "line" and len(data) >= 2:
             vmax = max((float(d.get("value") or 0) for d in data), default=1.0) or 1.0
             n = len(data)
+            v_h = chart_h - 60
             pts = " ".join(
                 f"{(i / (n - 1)) * 1000:.0f},"
-                f"{420 - (float(d.get('value') or 0) / vmax) * 360 - 30:.0f}"
+                f"{v_h - (float(d.get('value') or 0) / vmax) * (v_h - 40) + 10:.0f}"
                 for i, d in enumerate(data)
             )
             dots = "".join(
                 f'<circle cx="{(i / (n - 1)) * 1000:.0f}" '
-                f'cy="{420 - (float(d.get("value") or 0) / vmax) * 360 - 30:.0f}" '
-                f'r="12" fill="{accent}"/>'
+                f'cy="{v_h - (float(d.get("value") or 0) / vmax) * (v_h - 40) + 10:.0f}" '
+                f'r="10" fill="{solid}"/>'
                 f'<text x="{(i / (n - 1)) * 1000:.0f}" '
-                f'y="{420 - (float(d.get("value") or 0) / vmax) * 360 - 60:.0f}" '
-                f'text-anchor="middle" font-size="34" fill="{muted}">'
+                f'y="{v_h - (float(d.get("value") or 0) / vmax) * (v_h - 40) - 18:.0f}" '
+                f'text-anchor="middle" font-size="30" fill="{muted}">'
                 f"{_esc(str(d.get('label') or ''))}</text>"
                 for i, d in enumerate(data)
             )
             body = (
-                f'<svg class="chart-line" viewBox="0 0 1000 420" '
+                f'<svg class="chart-line" viewBox="0 0 1000 {chart_h}" '
                 f'preserveAspectRatio="none"><polyline points="{pts}" '
-                f'fill="none" stroke="{accent}" stroke-width="8" '
+                f'fill="none" stroke="{solid}" stroke-width="8" '
                 f'stroke-linejoin="round" stroke-linecap="round"/>{dots}</svg>'
             )
         else:
@@ -829,15 +851,16 @@ def _slide_blocks_html(
             f'<div class="blk" id="blk-chart" style="visibility:{vis}">{body}</div>'
         )
         css_parts.append(
-            ".blk { margin-top:48px; }\n"
-            ".chart-area { display:flex; align-items:flex-end; gap:36px;"
-            " height:520px; }\n"
+            f".blk {{ margin-top:{blk_mt}px; }}\n"
+            f".chart-area {{ display:flex; align-items:flex-end; gap:36px;"
+            f" height:{chart_h}px; }}\n"
             ".chart-bar-col { flex:1; display:flex; flex-direction:column;"
             " justify-content:flex-end; align-items:center; height:100%; }\n"
-            f".chart-bar {{ width:100%; border-radius:16px 16px 0 0;"
-            f" background:{accent}; min-height:12px; }}\n"
-            f".chart-lb {{ font-size:36px; color:{muted}; margin-top:20px; }}\n"
-            ".chart-line { width:100%; height:520px; }\n"
+            f".chart-bar {{ width:100%; border-radius:14px 14px 0 0;"
+            f" background:{accent}; min-height:10px; }}\n"
+            f".chart-lb {{ font-size:{28 if compact else 36}px; color:{muted};"
+            f" margin-top:{10 if compact else 20}px; }}\n"
+            ".chart-line { width:100%; height:100%; }\n"
         )
 
     if "flow" in blocks:
@@ -849,8 +872,9 @@ def _slide_blocks_html(
         cols = min(len(steps), 3) if len(steps) else 1
         rows = (cols and (len(steps) + cols - 1) // cols) or 1
         cell_w = content_w / cols
-        cell_h = 260
-        box_w, box_h = min(480, cell_w - 40), 160
+        cell_h = 170 if compact else 260
+        box_w, box_h = min(480, cell_w - 40), 118 if compact else 160
+        node_fs = 32 if compact else 44
         centers = []
         for k in range(len(steps)):
             cx = (k % cols) * cell_w + cell_w / 2
@@ -870,35 +894,59 @@ def _slide_blocks_html(
             for k, c in enumerate(conns)
         ] or [(k, k + 1) for k in range(max(len(steps) - 1, 0))]
         w, h = int(content_w), rows * cell_h
+
+        def _edge_point(
+            cx: float, cy: float, ox: float, oy: float, half_w: float, half_h: float
+        ) -> tuple[float, float]:
+            """源框中心 → 目标方向的框边界交点（边到边连线，线不被框盖住）。"""
+            dx, dy = ox - cx, oy - cy
+            if dx == 0 and dy == 0:
+                return cx, cy
+            scale = min(
+                half_w / abs(dx) if dx else float("inf"),
+                half_h / abs(dy) if dy else float("inf"),
+            )
+            return cx + dx * scale, cy + dy * scale
+
         edges_svg = ""
         for k, (a, b) in enumerate(pairs):
             if a >= len(centers) or b >= len(centers):
                 continue
             ax, ay = centers[a]
             bx, by = centers[b]
+            hw, hh = box_w / 2, box_h / 2
+            x1, y1 = _edge_point(ax, ay, bx, by, hw, hh)
+            x2, y2 = _edge_point(bx, by, ax, ay, hw, hh)
+            # 收缩 12px 给箭头留位
+            seg_dx, seg_dy = x2 - x1, y2 - y1
+            seg_len = (seg_dx**2 + seg_dy**2) ** 0.5 or 1.0
+            x2e = x2 - seg_dx / seg_len * 12
+            y2e = y2 - seg_dy / seg_len * 12
             vis_e = "visible" if (sel is None or sel == f"flow_edge{k}") else "hidden"
             edges_svg += (
                 f'<g id="flow_edge{k}" style="visibility:{vis_e}">'
-                f'<line x1="{ax:.0f}" y1="{ay:.0f}" x2="{bx:.0f}" y2="{by:.0f}" '
-                f'stroke="{accent}" stroke-width="6" '
+                f'<line x1="{x1:.0f}" y1="{y1:.0f}" x2="{x2e:.0f}" y2="{y2e:.0f}" '
+                f'stroke="{solid}" stroke-width="5" '
                 f'marker-end="url(#flow-arrow)"/></g>'
             )
         html_parts.append(
             f'<div class="blk blk-flow" id="blk-flow" style="visibility:{vis_flow};'
             f'width:{content_w}px;height:{h}px">'
+            f'{nodes_html}'
             f'<svg class="flow-edges" viewBox="0 0 {w} {h}">'
             f'<defs><marker id="flow-arrow" markerWidth="10" markerHeight="10" '
             f'refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" '
-            f'fill="{accent}"/></marker></defs>{edges_svg}</svg>{nodes_html}</div>'
+            f'fill="{solid}"/></marker></defs>{edges_svg}</svg></div>'
         )
         css_parts.append(
             ".blk-flow { position:relative; }\n"
             ".flow-edges { position:absolute; inset:0; width:100%;"
             " height:100%; }\n"
-            f".flow-node {{ position:absolute; border-radius:24px;"
+            f".flow-node {{ position:absolute; border-radius:20px;"
             f" background:{bullet_bg}; border:2px solid {accent};"
             f" display:flex; align-items:center; justify-content:center;"
-            f" font-size:44px; font-weight:700; text-align:center; }}\n"
+            f" font-size:{node_fs}px; font-weight:700; text-align:center;"
+            f" padding:8px 16px; }}\n"
         )
 
     if "metric" in blocks:
@@ -914,11 +962,11 @@ def _slide_blocks_html(
             f'<span class="metric-unit">{_esc(str(mt.get("unit") or ""))}</span></div>'
         )
         css_parts.append(
-            ".metric-num { font-size:300px; font-weight:900;"
+            f".metric-num {{ font-size:{150 if compact else 300}px; font-weight:900;"
             f" background:{accent}; -webkit-background-clip:text;"
-            " -webkit-text-fill-color:transparent; }\n"
-            f".metric-unit {{ font-size:110px; color:{t['text_color']};"
-            " font-weight:800; margin-left:24px; }}\n"
+            " -webkit-text-fill-color:transparent; }}\n"
+            f".metric-unit {{ font-size:{80 if compact else 110}px;"
+            f" color:{t['text_color']}; font-weight:800; margin-left:20px; }}\n"
         )
     return "\n".join(html_parts), "\n".join(css_parts)
 

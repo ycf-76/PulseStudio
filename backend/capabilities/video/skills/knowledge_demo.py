@@ -155,14 +155,14 @@ async def _synthesize_sentence(
     return await synthesize(text=text, output_path=output_path, voice=voice)
 
 
-def _probe_sentence_duration(path: Path) -> float:
+async def _probe_sentence_duration(path: Path) -> float:
     try:
         from capabilities.video.adapters.silence_detect import probe_duration
 
-        # probe_duration 是同步函数（ffprobe 子进程，返回 float）——
-        # 不能包 asyncio.run（float 非协程必 TypeError → 时长恒 0，
-        # 最终审查 C1 根因升级）。调用方已置于线程（to_thread），不阻塞事件循环。
-        return float(probe_duration(str(path)))
+        # probe_duration 是 async（PyAV→ffprobe→ffmpeg 解析链，L271）。
+        # 实测实证（LangChain 出片）：同步调用返回协程对象 → float(协程)
+        # TypeError → 句时长恒 0 → tts_failed。必须 await。
+        return float(await probe_duration(str(path)))
     except Exception:  # noqa: BLE001 — 探测失败按 0 处理（不阻断）
         return 0.0
 
@@ -176,12 +176,8 @@ async def synthesize_sentences(
 
     单句失败 → 该句时长 0.0（聚合时自然并入后续句的静默），notes 记录
     原句，不阻断；全部失败 → notes 非空且 durs 全 0（调用方出降级事件）。
-    probe 在线程内跑（含 asyncio.run，见 C1）。
+    probe 为 async（await 直调，见 _probe_sentence_duration 实证注释）。
     """
-    import asyncio
-
-    from pathlib import Path as _P
-
     out_dir.mkdir(parents=True, exist_ok=True)
     durs: list[float] = []
     notes: list[str] = []
@@ -193,7 +189,7 @@ async def synthesize_sentences(
         out = out_dir / f"n_{i:03d}.mp3"
         try:
             await _synthesize_sentence(text, out, voice)
-            durs.append(await asyncio.to_thread(_probe_sentence_duration, out))
+            durs.append(await _probe_sentence_duration(out))
         except Exception as e:  # noqa: BLE001 — 单句失败降级
             logger.warning("[knowledge_demo] 句 %d TTS 失败（降级）：%s", i, e)
             durs.append(0.0)
