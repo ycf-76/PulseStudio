@@ -302,3 +302,54 @@ def test_station_clip_no_bleed():
     tl = compile_timeline(scene, boxes, starts, offs, total=2.0)
     html = build_scene_html(scene, boxes, tl, "whiteboard")
     assert re.search(r"\.st \{[^}]*overflow:hidden", html), "站点容器必须裁剪越框内容"
+
+
+def _wb_scene_6(code_lines: list[str]) -> tuple[dict, list, dict]:
+    """6 站场景（cols=3 → cell 1280，code 站框宽 ≈1152）。"""
+    scene, _ = parse_scene({"theme": "whiteboard", "stations": [
+        {"kind": "title", "title": "T", "sentences": ["开场。"]},
+        {"kind": "concept", "title": "C", "nodes": [{"label": "A", "say": 0}],
+         "links": [], "sentences": ["概念。"]},
+        {"kind": "code", "title": "X", "language": "python", "lines": code_lines,
+         "sentences": ["代码。"]},
+        {"kind": "flow", "title": "F", "steps": [{"label": "S1", "say": 0}],
+         "sentences": ["流程。"]},
+        {"kind": "metric", "title": "M", "value": 42, "unit": "%", "decimals": 0,
+         "sentences": ["指标。"]},
+        {"kind": "summary", "points": [{"text": "p", "say": 0}],
+         "sentences": ["总结。"]},
+    ]}, "T", "c")
+    boxes = layout_stations([s["kind"] for s in scene["stations"]], 3840, 2160)
+    starts, offs = flatten_starts(
+        [s["sentences"] for s in scene["stations"]], [1.0] * 6)
+    tl = compile_timeline(scene, boxes, starts, offs, total=6.0)
+    return scene, boxes, tl
+
+
+def test_code_line_font_autofit():
+    """e2e 目检缺陷5：超宽代码行被站框裁断（内容丢失）——字号必须按最长行自适应缩小。"""
+    from capabilities.video.services.canvas_orchestrator import _char_units
+
+    long_line = ('prompt = ChatPromptTemplate.from_messages([("system", '
+                 '"你是一个乐于助人的中文助手")])')
+    scene, boxes, tl = _wb_scene_6([long_line, "short = 1"])
+    html = build_scene_html(scene, boxes, tl, "whiteboard")
+    fs_list = [float(v) for v in re.findall(
+        r'class="code-line[^"]*" data-eid[^>]*font-size:([\d.]+)px', html)]
+    assert fs_list, "code-line 必须携带内联 font-size"
+    assert all(f < 38.0 for f in fs_list), fs_list
+    # 拟合保证：最长行估宽 ≤ 可用宽（站框宽 - 两侧 48 边距）
+    longest = max(_char_units(l) for l in scene["stations"][2]["lines"])
+    usable = boxes[2]["w"] - 96
+    assert max(fs_list) * longest <= usable + 1e-6, (max(fs_list), longest, usable)
+
+
+def test_nonfocus_station_dim():
+    """e2e 目检缺陷6：镜头落定后左右边缘露出相邻站半截内容——非焦点站
+    必须由 setFrame 按 t 确定性降透明度（聚光灯），禁 CSS 动画。"""
+    scene, boxes, tl = _wb_scene_6(["a=1"])
+    html = build_scene_html(scene, boxes, tl, "whiteboard")
+    script = html.split("<script>")[1]
+    assert "querySelectorAll('.st')" in script, "必须缓存站点容器 NodeList"
+    assert "0.25" in script, "非焦点站必须有降透明度逻辑"
+    assert re.search(r"k\s*===\s*idx", script), "透明度必须按相机焦点索引计算"

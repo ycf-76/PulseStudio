@@ -395,6 +395,11 @@ def _station_body(
     if kind == "code":
         parts.append(heading())
         lines = list(st.get("lines") or [])
+        # e2e 目检缺陷5：超宽行被站框裁断 → 字号按最长行自适应（CJK 全角 1.0、
+        # 其余 0.6 等宽估宽），下限 14 保可读性（极长行仍可能溢出，属降级）
+        max_units = max((_char_units(l) for l in lines), default=1.0)
+        fs = min(38.0, max(14.0, (w - 96) / max(max_units, 1.0)))
+        pitch = fs * 1.7
         top0 = 110
         for e in elems:
             if e.get("part") == "line" and e.get("idx", 0) < len(lines):
@@ -403,7 +408,8 @@ def _station_body(
                 hl = ' hl' if e["anim"] == "type_hl" else ""
                 parts.append(
                     f'<div class="code-line{hl}" data-eid="{e["id"]}" data-text="{txt}" '
-                    f'style="left:48px;top:{top0 + idx * 64:.0f}px;">&nbsp;</div>'
+                    f'style="left:48px;top:{top0 + idx * pitch:.0f}px;'
+                    f'font-size:{fs:.1f}px;">&nbsp;</div>'
                 )
         return "".join(parts)
 
@@ -501,14 +507,16 @@ document.querySelectorAll('[data-eid]').forEach(function(node){
 function clamp01(x){ return x < 0 ? 0 : (x > 1 ? 1 : x); }
 function ease(p){ return p < 0.5 ? 4*p*p*p : 1 - Math.pow(-2*p+2, 3)/2; }
 var canvasEl = document.getElementById('canvas');
+var stNodes = document.querySelectorAll('.st');
 function setFrame(t){
   var cams = TL.camera;
   var idx = 0;
   for (var i = 0; i < cams.length; i++) { if (cams[i].t0 <= t) idx = i; else break; }
+  var p = 1;
+  if (idx > 0) p = ease(clamp01((t - cams[idx].t0) / (TL.move_dur || 0.7)));
   var cx = cams[idx].cx, cy = cams[idx].cy, zoom = cams[idx].zoom;
   if (idx > 0) {
     var prev = cams[idx-1];
-    var p = ease(clamp01((t - cams[idx].t0) / (TL.move_dur || 0.7)));
     cx = prev.cx + (cams[idx].cx - prev.cx) * p;
     cy = prev.cy + (cams[idx].cy - prev.cy) * p;
     zoom = prev.zoom + (cams[idx].zoom - prev.zoom) * p;
@@ -516,6 +524,14 @@ function setFrame(t){
   var tx = %(vw)s/2 - cx * zoom;
   var ty = %(vh)s/2 - cy * zoom;
   canvasEl.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + zoom + ')';
+  // 聚光灯：焦点站全亮，其余降透明度（逐帧确定性计算，非 CSS 动画）——
+  // 镜头边缘露出的相邻站内容退为淡影，避免半截字干扰（e2e 目检缺陷6）
+  for (var k = 0; k < stNodes.length; k++) {
+    var op = 0.25;
+    if (k === idx) op = 0.25 + 0.75 * p;
+    else if (idx > 0 && k === idx - 1) op = 1 - 0.75 * p;
+    stNodes[k].style.opacity = String(op);
+  }
   for (var id in EL) {
     var e = EL[id];
     var node = $els[id];
@@ -562,6 +578,11 @@ setFrame(0);
 
 def _html_escape(text: str) -> str:
     return _html_mod.escape(str(text), quote=True)
+
+
+def _char_units(text: str) -> float:
+    """等宽字体字符估宽单位（CJK 全角 1.0，其余 0.6）。"""
+    return sum(1.0 if ord(c) > 0x2E80 else 0.6 for c in str(text))
 
 
 def _clean_sentences(raw: Any) -> list[str]:
