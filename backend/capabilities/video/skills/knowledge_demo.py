@@ -664,7 +664,9 @@ class KnowledgeDemoSkill(Skill):
 
             raw = _extract_json(
                 await llm_prompt_to_text(
-                    llm, _WB_PROMPT.format(content=content[:8000])
+                    # _WB_PROMPT 含字面 JSON 示例，用 replace 注入内容（.format
+                    # 会被示例花括号炸掉——e2e 实测 KeyError 教训）
+                    llm, _WB_PROMPT.replace("{content}", content[:8000])
                 )
             )
         scene, notes = parse_scene(raw, parsed.topic, content)

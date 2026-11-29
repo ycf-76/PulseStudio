@@ -23,6 +23,14 @@ def test_wb_prompt_contract():
     assert "禁止输出坐标" in _WB_PROMPT and "{content}" in _WB_PROMPT
 
 
+def test_wb_prompt_format_safe():
+    """注入用 replace（_WB_PROMPT 含字面 JSON 示例，.format 会被花括号炸掉
+    —— e2e 实测 KeyError:'"theme"' 教训）。"""
+    p = _WB_PROMPT.replace("{content}", "测试内容")
+    assert "测试内容" in p and "{content}" not in p
+    assert '{"kind": "title"' in p  # LLM 看到的是合法 JSON 示例
+
+
 @pytest.mark.asyncio
 async def test_whiteboard_ppt_path_falls_back(monkeypatch, tmp_path):
     """whiteboard + ppt_path → 记降级 note 并走 slides（打桩不真渲染）。"""
