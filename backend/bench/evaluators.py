@@ -90,3 +90,62 @@ def eval_tool_selection(seed: Seed, trace: RunTrace) -> ToolSelectionVerdict:
         match=match,
         evidence=evidence,
     )
+
+
+# ===== 任务完成率 =====
+
+
+@dataclass
+class TaskCompletionVerdict:
+    completed: bool
+    missing_artifacts: list[str] = field(default_factory=list)
+    ended_reason: str = ""
+    correct_pause: bool = False  # clarification_paused 且期望中含 ask_user_question
+    evidence: str = ""
+
+
+def eval_task_completion(
+    seed: Seed,
+    trace: RunTrace,
+    hallucination_verdict: HallucinationVerdict,
+) -> TaskCompletionVerdict:
+    if trace.error:
+        return TaskCompletionVerdict(
+            completed=False,
+            ended_reason=trace.ended_reason,
+            evidence=f"run error: {trace.error}",
+        )
+
+    correct_pause = (
+        trace.ended_reason == "clarification_paused"
+        and "ask_user_question" in seed.expected_tools
+    )
+
+    if seed.expected_artifacts:
+        missing = sorted(set(seed.expected_artifacts) - set(trace.observed_artifacts))
+        completed = not missing or correct_pause
+        evidence = (
+            f"artifacts all present (ended={trace.ended_reason})"
+            if completed
+            else f"missing artifacts: {missing} (ended={trace.ended_reason})"
+        )
+        return TaskCompletionVerdict(
+            completed=completed,
+            missing_artifacts=missing,
+            ended_reason=trace.ended_reason,
+            correct_pause=correct_pause,
+            evidence=evidence,
+        )
+
+    # 无产物期望（含 qa_only）：正常完成或正确暂停，且无幻觉
+    base_ok = trace.ended_reason == "completed" or correct_pause
+    completed = base_ok and not hallucination_verdict.is_hallucination
+    evidence = (
+        f"ended={trace.ended_reason}, hallucination={hallucination_verdict.is_hallucination}"
+    )
+    return TaskCompletionVerdict(
+        completed=completed,
+        ended_reason=trace.ended_reason,
+        correct_pause=correct_pause,
+        evidence=evidence,
+    )
