@@ -1,6 +1,8 @@
 """whiteboard 场景图校验/布局/时间轴 单测（2026-11-29，Task 1-3）。"""
 
-from capabilities.video.services.canvas_orchestrator import KINDS, parse_scene
+from capabilities.video.services.canvas_orchestrator import (
+    KINDS, layout_stations, parse_scene,
+)
 
 
 def test_parse_scene_valid_whitelist():
@@ -49,3 +51,39 @@ def test_parse_scene_clamp_six():
                         for i in range(8)]}
     scene, _ = parse_scene(raw, "T", "c")
     assert len(scene["stations"]) == 6
+
+# ── Task 2: layout_stations ──
+
+K5 = ["title", "concept", "flow", "code", "summary"]
+
+
+def test_layout_landscape_serpentine():
+    boxes = layout_stations(K5, 3840, 2160)
+    assert len(boxes) == 5
+    assert [b["kind"] for b in boxes] == K5
+    for b in boxes:  # 全部在画布内
+        assert 0 <= b["x"] and b["x"] + b["w"] <= 3840
+        assert 0 <= b["y"] and b["y"] + b["h"] <= 2160
+    # 无重叠（两两间隙 ≥0）
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1:]:
+            assert a["x"] + a["w"] <= b["x"] or b["x"] + b["w"] <= a["x"] \
+                or a["y"] + a["h"] <= b["y"] or b["y"] + b["h"] <= a["y"]
+    # 蛇形：第 0 行 [title, concept, flow] 左→右；第 1 行 [code, summary] 右→左
+    assert boxes[0]["x"] < boxes[1]["x"] < boxes[2]["x"]
+    assert boxes[2]["y"] < boxes[3]["y"]
+    assert boxes[3]["x"] > boxes[4]["x"]
+
+
+def test_layout_big_small_kinds():
+    boxes = layout_stations(K5, 3840, 2160)
+    by = {b["kind"]: b for b in boxes}
+    assert by["code"]["w"] > by["title"]["w"]  # 大站占满格，小站 0.75×
+
+
+def test_layout_portrait():
+    boxes = layout_stations(K5, 2160, 3840)
+    for b in boxes:
+        assert 0 <= b["x"] and b["x"] + b["w"] <= 2160
+        assert 0 <= b["y"] and b["y"] + b["h"] <= 3840
+    assert boxes[0]["y"] < boxes[2]["y"]  # 纵向蛇形

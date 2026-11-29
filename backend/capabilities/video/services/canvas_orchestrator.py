@@ -16,12 +16,60 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 # 站点 kind 白名单（设计 §5.1）；theme 白名单（设计 §5.2）
 KINDS = {"title", "concept", "flow", "code", "metric", "summary"}
 THEMES = {"whiteboard", "midnight"}
 _MAX_STATIONS = 6
+
+# 小站 kind（0.75× 单元格居中）；其余大站占满单元格（设计 §4C）
+_SMALL_KINDS = {"title", "metric", "summary"}
+_CELL_PAD = 0.05  # 单元格内边距（占比）
+
+
+def layout_stations(
+    kinds: list[str], canvas_w: int, canvas_h: int
+) -> list[dict[str, float]]:
+    """站点序列 → 蛇形网格布局（设计 §4C：LLM 不出坐标）。
+
+    landscape（w≥h）→ 2 行 × ceil(n/2) 列，第 0 行左→右、第 1 行右→左；
+    portrait → 2 列 × ceil(n/2) 行，第 0 列上→下、第 1 列下→上。
+    单元格 = 画布均分，内边距 5%；小站 kind ∈ _SMALL_KINDS 用 0.75×
+    可用区并在单元格内居中。纯函数。
+    """
+    n = len(kinds)
+    if n <= 0:
+        return []
+    landscape = canvas_w >= canvas_h
+    if landscape:
+        cols, rows = math.ceil(n / 2), 2
+    else:
+        cols, rows = 2, math.ceil(n / 2)
+    cell_w, cell_h = canvas_w / cols, canvas_h / rows
+
+    boxes: list[dict[str, float]] = []
+    for i, kind in enumerate(kinds):
+        if landscape:
+            row, k = i // cols, i % cols
+            col = k if row == 0 else cols - 1 - k
+        else:
+            col, k = i // rows, i % rows
+            row = k if col == 0 else rows - 1 - k
+        cx0, cy0 = col * cell_w, row * cell_h
+        avail_w = cell_w * (1 - 2 * _CELL_PAD)
+        avail_h = cell_h * (1 - 2 * _CELL_PAD)
+        if kind in _SMALL_KINDS:
+            w, h = avail_w * 0.75, avail_h * 0.75
+            x = cx0 + (cell_w - w) / 2
+            y = cy0 + (cell_h - h) / 2
+        else:
+            w, h = avail_w, avail_h
+            x = cx0 + cell_w * _CELL_PAD
+            y = cy0 + cell_h * _CELL_PAD
+        boxes.append({"kind": kind, "x": x, "y": y, "w": w, "h": h})
+    return boxes
 
 
 def _clean_sentences(raw: Any) -> list[str]:
