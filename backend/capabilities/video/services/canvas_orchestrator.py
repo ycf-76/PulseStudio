@@ -317,7 +317,6 @@ def _station_body(
         return "".join(parts)
 
     if kind == "concept":
-        parts.append(heading())
         nodes = list(st.get("nodes") or [])
         cy = h * 0.42
         r = min(56.0, w / (len(nodes) * 4 + 2)) if nodes else 40.0
@@ -326,7 +325,6 @@ def _station_body(
             cx = w * (j + 1) / (len(nodes) + 1)
             centers.append((cx, cy))
         svg_parts: list[str] = []
-        html_parts: list[str] = []
         for e in elems:
             if e.get("part") == "node" and e.get("idx", 0) < len(centers):
                 cx, cyj = centers[e["idx"]]
@@ -347,10 +345,11 @@ def _station_body(
                         f'x1="{x1 + r:.0f}" y1="{y1:.0f}" x2="{x2 - r:.0f}" y2="{y2:.0f}" '
                         f'stroke="{ink}" stroke-width="5" fill="none"/>'
                     )
+        # 审查 Important-1：标题此前被 svg_parts 返回路径静默丢弃
         return (
-            f'<svg class="st-svg" style="left:0;top:0;" '
+            heading()
+            + f'<svg class="st-svg" style="left:0;top:0;" '
             f'width="{w:.0f}" height="{h:.0f}">{"".join(svg_parts)}</svg>'
-            + "".join(html_parts)
         )
 
     if kind == "flow":
@@ -422,7 +421,7 @@ def _station_body(
                 parts.append(
                     f'<div class="m-val" data-eid="{e["id"]}" data-unit="{unit}" data-value="{_html_escape(st.get("value", 0))}" '
                     f'data-dec="{dec}" style="left:48px;top:{h * 0.34:.0f}px;">'
-                    f'{"0" if dec else "0"}{unit}</div>'
+                    f'0{unit}</div>'
                 )
         return "".join(parts)
 

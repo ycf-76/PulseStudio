@@ -353,3 +353,18 @@ def test_nonfocus_station_dim():
     assert "querySelectorAll('.st')" in script, "必须缓存站点容器 NodeList"
     assert "0.25" in script, "非焦点站必须有降透明度逻辑"
     assert re.search(r"k\s*===\s*idx", script), "透明度必须按相机焦点索引计算"
+
+
+def test_concept_heading_rendered():
+    """审查 Important-1：concept 站 title 被 svg_parts 返回路径静默丢弃
+    （heading 追加进 parts 但 return 只拼 svg_parts/html_parts）。"""
+    scene, _ = parse_scene({"theme": "whiteboard", "stations": [
+        {"kind": "concept", "title": "核心概念",
+         "nodes": [{"label": "A", "say": 0}], "links": [],
+         "sentences": ["讲 A。"]},
+    ]}, "T", "c")
+    boxes = layout_stations(["concept"], 3840, 2160)
+    starts, offs = flatten_starts([["讲 A。"]], [1.0])
+    tl = compile_timeline(scene, boxes, starts, offs, total=2.0)
+    html = build_scene_html(scene, boxes, tl, "whiteboard")
+    assert '<div class="st-h" style="left:48px;top:28px;">核心概念</div>' in html

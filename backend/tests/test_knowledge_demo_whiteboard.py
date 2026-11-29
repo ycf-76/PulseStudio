@@ -48,3 +48,36 @@ async def test_whiteboard_ppt_path_falls_back(monkeypatch, tmp_path):
     assert chunks[-1]["success"] is True and chunks[-1]["mode"] == "slides"
     assert chunks[-1]["degradation"] == [
         "FAKE", "PPT 导入仅支持 slides 形态，已按 slides 出片"]
+
+
+@pytest.mark.asyncio
+async def test_whiteboard_render_failure_falls_back(monkeypatch):
+    """设计 §5.5：渲染中途整体失败 → 回退 slides 并记 notes（审查 Important-2）。"""
+    import capabilities.video.services.canvas_orchestrator as co
+    from capabilities.video.skills import knowledge_demo as kd
+
+    skill = KnowledgeDemoSkill()
+
+    async def fake_slides(parsed, user_id, workflow_id):
+        yield {"success": True, "mode": "slides", "degradation": ["FAKE_SLIDES"]}
+
+    async def boom(*a, **k):
+        raise RuntimeError("render boom")
+
+    async def fake_tts(sentences, out_dir, voice="x"):
+        return [1.0] * len(sentences), []
+
+    monkeypatch.setattr(kd, "_resolve_llm", lambda: None)
+    monkeypatch.setattr(kd, "synthesize_sentences", fake_tts)
+    monkeypatch.setattr(co, "render_canvas_video", boom)
+    monkeypatch.setattr(skill, "_execute_slides", fake_slides)
+
+    chunks = []
+    async for c in skill.execute({"topic": "测试主题", "mode": "whiteboard",
+                                  "_user_id": "u", "_workflow_id": "w"}):
+        chunks.append(c)
+    assert chunks[-1]["success"] is True and chunks[-1]["mode"] == "slides"
+    assert chunks[-1]["degradation"][0] == "FAKE_SLIDES"
+    assert any("回退 slides" in d and "render boom" in d
+               for d in chunks[-1]["degradation"])
+    assert any(c.get("event") == "whiteboard_render_failed" for c in chunks)

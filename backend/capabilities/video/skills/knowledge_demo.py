@@ -419,7 +419,9 @@ class KnowledgeDemoSkill(Skill):
             chunks: list[dict[str, Any]] = []
             async for chunk in self._execute_slides(parsed, user_id, workflow_id):
                 chunks.append(chunk)
-            if chunks and isinstance(chunks[-1], dict):
+            # note 仅追加到成功 chunk（slides 失败时不污染 error chunk）
+            if (chunks and isinstance(chunks[-1], dict)
+                    and chunks[-1].get("success") is True):
                 last = chunks[-1]
                 deg = list(last.get("degradation") or [])
                 deg.append("PPT 导入仅支持 slides 形态，已按 slides 出片")
@@ -720,6 +722,9 @@ class KnowledgeDemoSkill(Skill):
         move_dur = 0.7 * coef
 
         # ── 4) 布局 → 时间轴 → HTML → 逐帧渲染 ──
+        # 设计 §5.5：渲染/合成整体失败 → 回退 slides 并记 notes（审查
+        # Important-2 补实现；"已渲染帧可用则续"不实现——逐帧渲染无恢复点，
+        # 成本高收益低，整体回退已是可用降级）
         boxes = layout_stations(
             [s["kind"] for s in stations], width * 2, height * 2
         )
@@ -731,23 +736,43 @@ class KnowledgeDemoSkill(Skill):
             scene, boxes, tl, theme, viewport_w=width, viewport_h=height
         )
         canvas = work_dir / "canvas.mp4"
-        await render_canvas_video(
-            html, tl["total"], canvas, work_dir / "frames",
-            width=width, height=height,
-        )
-        yield {
-            "event": "canvas_rendered",
-            "data": {"duration": tl["total"]},
-            "message": "画布渲染完成",
-        }
+        try:
+            await render_canvas_video(
+                html, tl["total"], canvas, work_dir / "frames",
+                width=width, height=height,
+            )
+            yield {
+                "event": "canvas_rendered",
+                "data": {"duration": tl["total"]},
+                "message": "画布渲染完成",
+            }
 
-        # ── 5) 旁白拼接 + SFX → 合流出片 ──
-        narration = work_dir / "narration_full.mp3"
-        await _concat_audio(sorted(tts_dir.glob("n_*.mp3")), narration)
-        out_path = scope_dir / "whiteboard.mp4"
-        await compose_whiteboard_video(
-            canvas, narration, plan_whiteboard_sfx(tl), out_path
-        )
+            # ── 5) 旁白拼接 + SFX → 合流出片 ──
+            narration = work_dir / "narration_full.mp3"
+            await _concat_audio(sorted(tts_dir.glob("n_*.mp3")), narration)
+            out_path = scope_dir / "whiteboard.mp4"
+            await compose_whiteboard_video(
+                canvas, narration, plan_whiteboard_sfx(tl), out_path
+            )
+        except Exception as e:  # noqa: BLE001 — 设计 §5.5 整体失败回退 slides
+            degradation.append(f"whiteboard 渲染失败 → 回退 slides：{e}")
+            yield {
+                "event": "whiteboard_render_failed",
+                "data": {"error": str(e), "notes": degradation},
+                "message": "白板渲染失败，回退 slides 出片",
+            }
+            buf: list[dict[str, Any]] = []
+            async for chunk in self._execute_slides(parsed, user_id, workflow_id):
+                buf.append(chunk)
+            if (buf and isinstance(buf[-1], dict)
+                    and buf[-1].get("success") is True):
+                last = buf[-1]
+                deg = list(last.get("degradation") or [])
+                deg.extend(degradation)
+                buf[-1] = {**last, "degradation": deg, "mode": "slides"}
+            for chunk in buf:
+                yield chunk
+            return
         yield {
             "success": True,
             "output": str(out_path),
