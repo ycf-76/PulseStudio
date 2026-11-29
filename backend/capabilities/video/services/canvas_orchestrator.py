@@ -19,6 +19,7 @@ from __future__ import annotations
 import html as _html_mod
 import json
 import math
+from pathlib import Path
 from typing import Any
 
 # 站点 kind 白名单（设计 §5.1）；theme 白名单（设计 §5.2）
@@ -801,3 +802,90 @@ async def render_canvas_video(
     ]
     await _run_ffmpeg(cmd)
     return out_path
+
+
+# ── SFX 规划与合流（Task 6）──
+
+_WB_SFX_LIMIT = 12
+_WB_SFX_VOLUME = 0.18
+_SFX_DIR_WB = Path(__file__).resolve().parent.parent / "assets" / "sfx"
+
+
+def plan_whiteboard_sfx(timeline: dict[str, Any]) -> list[dict[str, Any]]:
+    """时间轴 → SFX 事件（纯函数，设计 §8.4）。
+
+    规则：每次镜头移动（camera[i].t0>0）→ whoosh；每站末（站内最后元素
+    t0+dur，且 < total-0.2）→ pop；总数 clamp 12（先保 whoosh 再保 pop）；
+    t<0.15 跳过（片头撞人声）。
+    """
+    total = float(timeline.get("total", 0))
+    whoosh: list[dict[str, Any]] = []
+    pop: list[dict[str, Any]] = []
+    for cam in list(timeline.get("camera") or [])[1:]:
+        t = float(cam.get("t0", 0))
+        if t >= 0.15:
+            whoosh.append({"t": t, "name": "whoosh"})
+    for st in timeline.get("stations") or []:
+        els = st.get("elements") or []
+        if not els:
+            continue
+        end = max(float(e["t0"]) + float(e["dur"]) for e in els)
+        if 0.15 <= end < total - 0.2:
+            pop.append({"t": end, "name": "pop"})
+    evs = whoosh[:_WB_SFX_LIMIT]
+    if len(evs) < _WB_SFX_LIMIT:
+        evs += pop[: _WB_SFX_LIMIT - len(evs)]
+    return sorted(evs, key=lambda e: e["t"])
+
+
+async def compose_whiteboard_video(
+    canvas_mp4: Path,
+    narration: Path,
+    sfx_events: list[dict[str, Any]],
+    out_path: Path,
+    sfx_dir: Path | None = None,
+) -> Path:
+    """画布无声视频 + 旁白音轨 + SFX 点缀 → 成片 MP4。
+
+    视频流 copy；SFX aformat 48k 立体声 → adelay → volume 0.18 →
+    amix duration=first normalize=0（同 _build_sfx_mix 逻辑）；SFX 文件
+    缺失跳过、无事件 → 音频直通（降级不阻断）。
+    """
+    from capabilities.video.skills.smart_cut import _run_ffmpeg
+
+    sfx_dir = Path(sfx_dir) if sfx_dir else _SFX_DIR_WB
+    inputs = ["-i", str(canvas_mp4), "-i", str(narration)]
+    filters: list[str] = []
+    n_sfx = 0
+    for ev in sfx_events:
+        p = sfx_dir / f"{ev['name']}.wav"
+        if not p.is_file():
+            continue
+        i = 2 + n_sfx
+        ms = max(0, int(float(ev["t"]) * 1000))
+        filters.append(
+            f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+            f"adelay={ms}|{ms},volume={_WB_SFX_VOLUME}[s{i}]"
+        )
+        inputs += ["-i", str(p)]
+        n_sfx += 1
+    if n_sfx == 0:
+        cmd = [
+            "ffmpeg", "-y", *inputs,
+            "-map", "0:v", "-map", "1:a",
+            "-c:v", "copy", "-c:a", "aac", "-shortest", str(out_path),
+        ]
+    else:
+        mix_labels = "".join(f"[s{i}]" for i in range(2, 2 + n_sfx))
+        fc = (
+            ";".join(filters)
+            + f";[1:a]{mix_labels}"
+            + f"amix=inputs={n_sfx + 1}:duration=first:normalize=0[aout]"
+        )
+        cmd = [
+            "ffmpeg", "-y", *inputs, "-filter_complex", fc,
+            "-map", "0:v", "-map", "[aout]",
+            "-c:v", "copy", "-c:a", "aac", "-shortest", str(out_path),
+        ]
+    await _run_ffmpeg(cmd)
+    return Path(out_path)

@@ -219,3 +219,29 @@ async def test_render_canvas_video_smoke(tmp_path):
     assert len(frames) == 30
     # 内容生长证据：末帧信息量 > 首帧（纯色纸底高压缩，mp4 体积不是有效指标）
     assert frames[-1].stat().st_size > frames[0].stat().st_size
+
+# ── Task 6: plan_whiteboard_sfx ──
+
+from capabilities.video.services.canvas_orchestrator import plan_whiteboard_sfx
+
+
+def test_plan_whiteboard_sfx_rules():
+    tl = {"camera": [{"t0": 0}, {"t0": 1.0}, {"t0": 3.0}],
+          "stations": [
+              {"index": 0, "elements": [{"id": "s0-0", "anim": "fade", "t0": 0.0, "dur": 0.5}]},
+              {"index": 1, "elements": [{"id": "s1-1", "anim": "grow", "t0": 2.0, "dur": 0.5}]},
+              {"index": 2, "elements": [{"id": "s2-0", "anim": "type", "t0": 3.5, "dur": 0.5}]}],
+          "total": 4.0}
+    evs = plan_whiteboard_sfx(tl)
+    names = [(round(e["t"], 3), e["name"]) for e in evs]
+    assert (1.0, "whoosh") in names and (3.0, "whoosh") in names
+    assert (2.5, "pop") in names          # 站 1 末元素 t0+dur
+    assert (0.0, "whoosh") not in names   # 站 0 无移动
+    assert names == sorted(names)
+
+
+def test_plan_whiteboard_sfx_cap():
+    tl = {"camera": [{"t0": 0}] + [{"t0": float(i)} for i in range(1, 15)],
+          "stations": [], "total": 20.0}
+    evs = plan_whiteboard_sfx(tl)
+    assert len(evs) <= 12
