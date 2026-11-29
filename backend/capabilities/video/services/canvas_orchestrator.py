@@ -281,7 +281,7 @@ def _j(raw: Any) -> str:
 
 def _station_body(
     st: dict[str, Any], box: dict[str, float], elems: list[dict[str, Any]],
-    accent: str, muted: str, soft: str,
+    accent: str, muted: str, soft: str, ink: str,
 ) -> str:
     """单站 DOM/SVG（按 timeline 元素序渲染，id 唯一真源 = timeline）。"""
     x, y, w, h = box["x"], box["y"], box["w"], box["h"]
@@ -371,7 +371,7 @@ def _station_body(
                 parts.append(
                     f'<g class="node" data-eid="{e["id"]}">'
                     f'<rect x="{cx - sw / 2:.0f}" y="{syj:.0f}" width="{sw:.0f}" height="{sh:.0f}" '
-                    f'rx="14" pathLength="100" stroke="{{ink}}" stroke-width="5" fill="{soft}"/>'
+                    f'rx="14" pathLength="100" stroke="{ink}" stroke-width="5" fill="{soft}"/>'
                     f'<text x="{cx:.0f}" y="{syj + sh / 2 + 12:.0f}" text-anchor="middle" '
                     f'class="node-t">{label}</text></g>'
                 )
@@ -454,8 +454,8 @@ def build_scene_html(
             break
         body = _station_body(
             scene["stations"][i], boxes[i], stl["elements"],
-            th["accent"], th["muted"], th["soft"],
-        ).replace("{ink}", th["ink"])
+            th["accent"], th["muted"], th["soft"], th["ink"],
+        )
         b = boxes[i]
         stations_html.append(
             f'<div class="st" style="left:0;top:0;width:{b["w"]:.0f}px;height:{b["h"]:.0f}px;">'

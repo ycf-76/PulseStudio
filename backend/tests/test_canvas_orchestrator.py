@@ -245,3 +245,21 @@ def test_plan_whiteboard_sfx_cap():
           "stations": [], "total": 20.0}
     evs = plan_whiteboard_sfx(tl)
     assert len(evs) <= 12
+
+def test_build_scene_html_concept_flow_e2e_defect():
+    """e2e 实测 NameError: ink —— concept/flow 分支此前无单测覆盖。"""
+    scene, _ = parse_scene({"theme": "whiteboard", "stations": [
+        {"kind": "title", "title": "T", "sentences": ["开场。"]},
+        {"kind": "concept", "title": "C",
+         "nodes": [{"label": "A", "say": 0}, {"label": "B", "say": 0}],
+         "links": [[0, 1]], "sentences": ["讲 A。"]},
+        {"kind": "flow", "title": "F",
+         "steps": [{"label": "S1", "say": 0}, {"label": "S2", "say": 0}],
+         "sentences": ["流程。"]},
+    ]}, "T", "c")
+    boxes = layout_stations([s["kind"] for s in scene["stations"]], 3840, 2160)
+    starts, offs = flatten_starts([s["sentences"] for s in scene["stations"]],
+                                  [1.0, 1.0, 1.0])
+    tl = compile_timeline(scene, boxes, starts, offs, total=3.0)
+    html = build_scene_html(scene, boxes, tl, "whiteboard")  # 不抛 NameError
+    assert html.count("data-eid") >= 4
