@@ -27,6 +27,28 @@ def test_extract_preserves_order_and_duplicates():
     assert extract_called_tools(trace) == ["trending_search", "lively_girl", "lively_girl"]
 
 
+def test_extract_unwraps_skill_call_meta_tool():
+    """bench 有效性修复：skill_call 元工具解包为真实技能名。"""
+    steps = [
+        StepTrace(iteration=1, tool_calls=[{"name": "skill_call", "arguments": {"skill": "vl_analyze", "arguments": {}}}]),
+        StepTrace(iteration=2, tool_calls=[{"name": "skill_call", "arguments": {"skill": "compose_card_deck", "arguments": {}}}]),
+        StepTrace(iteration=3, tool_calls=[{"name": "ask_user_question", "arguments": {}}]),
+    ]
+    trace = RunTrace(seed_id="T", model="m", steps=steps)
+    assert extract_called_tools(trace) == ["vl_analyze", "compose_card_deck", "ask_user_question"]
+
+
+def test_superset_matches_skill_call_dispatch():
+    """skill_call 调度的技能应参与 superset 匹配。"""
+    steps = [
+        StepTrace(iteration=1, tool_calls=[{"name": "skill_call", "arguments": {"skill": "compose_card_deck", "arguments": {}}}]),
+    ]
+    trace = RunTrace(seed_id="T", model="m", steps=steps)
+    seed = _seed(expected=["compose_card_deck"])
+    v = eval_tool_selection(seed, trace)
+    assert v.match is True
+
+
 def test_superset_passes_with_extra_tools():
     v = eval_tool_selection(_seed(expected=["compose_card_deck"]), _trace("lively_girl", "compose_card_deck"))
     assert v.match is True

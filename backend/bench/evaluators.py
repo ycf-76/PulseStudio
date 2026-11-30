@@ -34,13 +34,24 @@ class ToolSelectionVerdict:
 
 
 def extract_called_tools(trace: RunTrace) -> list[str]:
-    """展平轨迹中所有工具调用名，保序保重复；缺 name 键的元素跳过。"""
+    """展平轨迹中所有工具调用名，保序保重复；缺 name 键的元素跳过。
+
+    skill_call 元工具解包为真实技能名（args["skill"]）——bench 中技能
+    统一经 skill_call 调度，不解包则 expected_tools 永远匹配不上。
+    """
     called: list[str] = []
     for step in trace.steps:
         for tc in step.tool_calls:
             name = tc.get("name") if isinstance(tc, dict) else None
-            if name:
-                called.append(name)
+            if not name:
+                continue
+            if name == "skill_call":
+                args = tc.get("arguments") or {}
+                skill = args.get("skill") if isinstance(args, dict) else None
+                if skill:
+                    called.append(str(skill))
+                continue
+            called.append(name)
     return called
 
 
