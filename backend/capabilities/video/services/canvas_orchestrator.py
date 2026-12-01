@@ -672,6 +672,35 @@ def _station_body(
     return "".join(parts)
 
 
+def _hand_layer(ink: str, accent: str) -> str:
+    """画手层（spec §5.5）：#hand 固定视口层 + 内联 SVG 铅笔（纯矢量无位图）。
+
+    笔尖即 #hand 的 transform 原点：SVG 局部 (0,0) 起笔、笔身沿 -y 画再整体
+    rotate(45) → 约 45 度握角、笔身伸向右上；层定位全由主 script setFrame
+    逐帧写 transform（反目标：无 CSS 动画）。本块经 f-string 拼接（不进主
+    script 的 % 模板），造型代码不得含裸 % 字符。
+    """
+    return (
+        f'<div id="hand">'
+        f'<svg width="170" height="170" style="overflow:visible;display:block">'
+        f'<g transform="rotate(45)" stroke="{ink}" stroke-width="2.5" '
+        f'stroke-linejoin="round" stroke-linecap="round">'
+        # 笔铅：笔尖钉在原点 (0,0)
+        f'<path d="M0,0 L3,-8 L-3,-8 Z" fill="{ink}"/>'
+        # 木锥
+        f'<path d="M3,-8 L7.5,-30 L-7.5,-30 L-3,-8 Z" fill="#f2c979"/>'
+        # 笔杆 + 两条棱线
+        f'<path d="M-7.5,-30 L7.5,-30 L7.5,-122 L-7.5,-122 Z" fill="{accent}"/>'
+        f'<path d="M-2.5,-31 L-2.5,-121" fill="none" stroke-width="1.4" opacity="0.5"/>'
+        f'<path d="M2.5,-31 L2.5,-121" fill="none" stroke-width="1.4" opacity="0.5"/>'
+        # 金属箍 + 橡皮
+        f'<path d="M-7.5,-122 L7.5,-122 L7.5,-133 L-7.5,-133 Z" fill="#b9b3a6"/>'
+        f'<path d="M-7.5,-133 L7.5,-133 L7.5,-146 Q7.5,-152 1.5,-152 '
+        f'L-1.5,-152 Q-7.5,-152 -7.5,-146 Z" fill="#e6907f"/>'
+        f'</g></svg></div>'
+    )
+
+
 def build_scene_html(
     scene: dict[str, Any],
     boxes: list[dict[str, float]],
@@ -731,6 +760,7 @@ body {{ width:{viewport_w}px; height:{viewport_h}px; overflow:hidden;
   display:flex; align-items:center; }}
 .wb-icon {{ flex:none; }}
 .pt-ic {{ margin-right:20px; }}
+#hand {{ position:fixed; left:0; top:0; opacity:0; pointer-events:none; }}
 """
     script = """
 const TL = %(tl)s;
@@ -744,6 +774,57 @@ function clamp01(x){ return x < 0 ? 0 : (x > 1 ? 1 : x); }
 function ease(p){ return p < 0.5 ? 4*p*p*p : 1 - Math.pow(-2*p+2, 3)/2; }
 var canvasEl = document.getElementById('canvas');
 var stNodes = document.querySelectorAll('.st');
+// ── 画手跟手层（spec §5.5）：VideoScribe 式笔尖跟随描画 ──
+// 每帧在当前站找 pp∈(0,1) 的 grow/stroke 元素，取其第一条带 pathLength 的
+// path（rough 多笔画 → 第一条即跟手轨迹），getPointAtLength(pp*总长) 得
+// canvas 坐标，再用与 canvasEl transform 同源的 tx/ty/zoom 换算视口坐标
+// 定位 #hand；无生长元素或 type/count 类 → 手移出视口右下角外
+// （visible=false，帧间跳变无需平滑——逐帧渲染过渡帧自然形成）。
+// __roughReady 守卫：rough 替换完成前 getTotalLength 不准（映射层先于本
+// script 同步执行完，正常必已 ready，此处防御 undefined）。
+var handEl = document.getElementById('hand');
+var __handState = {x: %(vw)s + 260, y: %(vh)s + 260, visible: false};
+function hideHand(){
+  __handState.visible = false;
+  __handState.x = %(vw)s + 260;
+  __handState.y = %(vh)s + 260;
+  if (handEl) {
+    handEl.style.opacity = '0';
+    handEl.style.transform = 'translate(' + __handState.x + 'px,' + __handState.y + 'px)';
+  }
+}
+function updateHand(t, idx, tx, ty, zoom){
+  if (!handEl || !window.__roughReady) { hideHand(); return; }
+  var els = (TL.stations[idx] || {}).elements || [];
+  var found = null, bestPp = 0;
+  for (var i = 0; i < els.length; i++) {
+    var e = els[i];
+    if (e.anim !== 'grow' && e.anim !== 'stroke') continue;
+    var pp = clamp01((t - e.t0) / (e.dur || 0.5));
+    if (pp > 0 && pp < 1) { found = e; bestPp = pp; }
+  }
+  if (!found) { hideHand(); return; }
+  var node = $els[found.id];
+  if (!node) { hideHand(); return; }
+  var path = node.hasAttribute('pathLength') ? node : null;
+  if (!path) {
+    var cands = node.querySelectorAll('[pathLength]');
+    if (cands.length > 0) path = cands[0];
+  }
+  var total = path ? path.getTotalLength() : 0;
+  if (!total) { hideHand(); return; }
+  var pt = path.getPointAtLength(bestPp * total);
+  var stDiv = node.closest('.st');
+  if (!stDiv) { hideHand(); return; }
+  // canvas 坐标 = 站容器偏移 + svg 用户坐标；视口换算与 canvasEl transform 同源
+  var vx = tx + (stDiv.offsetLeft + pt.x) * zoom;
+  var vy = ty + (stDiv.offsetTop + pt.y) * zoom;
+  __handState.visible = true;
+  __handState.x = vx;
+  __handState.y = vy;
+  handEl.style.opacity = '1';
+  handEl.style.transform = 'translate(' + vx + 'px,' + vy + 'px)';
+}
 function setFrame(t){
   var cams = TL.camera;
   var idx = 0;
@@ -793,8 +874,10 @@ function setFrame(t){
       node.textContent = (v * pp).toFixed(d) + (node.dataset.unit || '');
     }
   }
+  updateHand(t, idx, tx, ty, zoom);
 }
 window.__setFrame = setFrame;
+window.__handPos = function(t){ setFrame(t); return __handState; };
 setFrame(0);
 """ % {
         "tl": _j(timeline),
@@ -806,7 +889,9 @@ setFrame(0);
     html_doc = (
         '<!doctype html><html><head><meta charset="utf-8">'
         f"<style>{style}</style></head><body>"
-        f'<div id="stage"><div id="canvas">{stations_block}</div></div>'
+        # #hand 是 stage 直下 fixed 层（#canvas 的兄弟节点，不吃相机 transform）
+        f'<div id="stage"><div id="canvas">{stations_block}</div>'
+        f'{_hand_layer(th["ink"], th["accent"])}</div>'
         # rough 块必须在主 script 前：映射层同步完成（__roughReady=true）后，
         # 主 script 末尾 setFrame(0) 才作用于已手绘化的 DOM
         f"{_rough_block()}<script>{script}</script></body></html>"

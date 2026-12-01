@@ -524,3 +524,23 @@ def test_code_highlight_underline_and_new_css():
     assert ".node .num-t" in html            # 手写序号（特异度需压过 .node text 36px）
     assert ".pt-ic" in html                  # 对勾图标
     assert ".wb-icon" in html                # 图标统一 class（CSS 规则）
+
+
+# ── 白板手绘风增强 Task 5: 画手跟手层 ──
+
+
+def test_hand_layer_and_viewport_mapping():
+    html = build_scene_html(_mini_scene(), _mini_boxes(), _mini_timeline(),
+                            "whiteboard")
+    assert 'id="hand"' in html
+    assert "__handPos" in html
+    assert "getPointAtLength" in html
+    # 视口换算必须用相机 tx/ty/zoom（Review Focus 4）：换算表达式出现在 JS 里
+    assert "tx" in html and "zoom" in html   # canvasEl.transform 同源变量
+    # 更强断言：换算表达式必须出现在主 script 的画手 JS 里（拦住"手层不用
+    # 同源 tx/ty/zoom 换算"类回归——canvasEl transform 之外另起炉灶即失败）
+    script = html.split("<script>")[-1]
+    assert "getPointAtLength" in script
+    assert "tx + (" in script and "ty + (" in script
+    # 结构：手层是 stage 直下层级（在 #canvas 之后，不吃相机 transform）
+    assert html.index('id="stage"') < html.index('id="canvas"') < html.index('id="hand"')
