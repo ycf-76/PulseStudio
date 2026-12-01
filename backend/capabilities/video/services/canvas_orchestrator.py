@@ -22,6 +22,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from capabilities.video.services.wb_icons import resolve_icon
+
 # 站点 kind 白名单（设计 §5.1）；theme 白名单（设计 §5.2）
 KINDS = {"title", "concept", "flow", "code", "metric", "summary"}
 THEMES = {"whiteboard", "midnight"}
@@ -592,8 +594,9 @@ def _clean_sentences(raw: Any) -> list[str]:
 
 
 def _clean_nodes(raw: Any) -> list[dict[str, Any]]:
-    """concept.nodes → [{label: str, say: int>=0}]；非 dict 元素剔除、
-    数字 label 归一（Task 1 测试钉死：仅 dict 参与归一）。"""
+    """concept.nodes/flow.steps → [{label: str, say: int>=0}]；非 dict 元素剔除、
+    数字 label 归一（Task 1 测试钉死：仅 dict 参与归一）；icon 原值透传
+    （白名单校验在 parse_scene）。"""
     out: list[dict[str, Any]] = []
     if not isinstance(raw, list):
         return out
@@ -606,12 +609,17 @@ def _clean_nodes(raw: Any) -> list[dict[str, Any]]:
         except (TypeError, ValueError):
             say = 0
         if label:
-            out.append({"label": label, "say": say})
+            item: dict[str, Any] = {"label": label, "say": say}
+            icon = n.get("icon")
+            if icon is not None:
+                item["icon"] = icon
+            out.append(item)
     return out
 
 
 def _clean_points(raw: Any) -> list[dict[str, Any]]:
-    """summary.points → [{text: str, say: int>=0}]（同 _clean_nodes 契约）。"""
+    """summary.points → [{text: str, say: int>=0}]（同 _clean_nodes 契约，
+    icon 同样原值透传）。"""
     out: list[dict[str, Any]] = []
     if not isinstance(raw, list):
         return out
@@ -624,7 +632,11 @@ def _clean_points(raw: Any) -> list[dict[str, Any]]:
         except (TypeError, ValueError):
             say = 0
         if text:
-            out.append({"text": text, "say": say})
+            item: dict[str, Any] = {"text": text, "say": say}
+            icon = p.get("icon")
+            if icon is not None:
+                item["icon"] = icon
+            out.append(item)
     return out
 
 
@@ -688,7 +700,8 @@ def _fallback_scene(topic: str, content: str) -> dict[str, Any]:
 
 def parse_scene(raw: dict | None, topic: str, content: str) -> tuple[dict[str, Any], list[str]]:
     """LLM 场景图 → 白名单校验归一（station clamp 6、kind 白名单剔除、
-    字段防御）；raw 为 None/空/无有效站 → title+summary 兜底。
+    node/step/point icon 白名单校验、字段防御）；raw 为 None/空/无有效站
+    → title+summary 兜底。
 
     返回 (scene, notes)；notes 为空表示零降级。纯函数，三重锁同
     deck_orchestrator 先例。
@@ -748,6 +761,17 @@ def parse_scene(raw: dict | None, topic: str, content: str) -> tuple[dict[str, A
                 clean["decimals"] = 0
         elif kind == "summary":
             clean["points"] = _clean_points(st.get("points"))
+        # icon 白名单校验（白板手绘风 Task 2）：非法名剔除并记 note；
+        # isinstance 守卫挡 LLM 不可哈希值（dict/list）炸 ICONS.get
+        for key in ("nodes", "steps", "points"):
+            for item in clean.get(key, ()):
+                if "icon" not in item:
+                    continue
+                icon = item["icon"]
+                if isinstance(icon, str) and resolve_icon(icon) is not None:
+                    continue
+                del item["icon"]
+                notes.append(f"station[{i}] icon '{icon}' 非白名单 → 剔除")
         stations.append(clean)
 
     if not stations:

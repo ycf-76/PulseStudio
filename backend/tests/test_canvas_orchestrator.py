@@ -368,3 +368,24 @@ def test_concept_heading_rendered():
     tl = compile_timeline(scene, boxes, starts, offs, total=2.0)
     html = build_scene_html(scene, boxes, tl, "whiteboard")
     assert '<div class="st-h" style="left:48px;top:28px;">核心概念</div>' in html
+
+
+# ── 白板手绘风增强 Task 2: parse_scene icon 白名单 ──
+
+
+def test_parse_scene_icon_whitelist():
+    scene, notes = parse_scene({"theme": "whiteboard", "stations": [
+        {"kind": "concept", "title": "T", "sentences": ["a"],
+         "nodes": [{"label": "N1", "say": 0, "icon": "bulb"},
+                   {"label": "N2", "say": 1, "icon": "不存在的"}]}]}, "t", "c")
+    nodes = scene["stations"][0]["nodes"]
+    assert nodes[0]["icon"] == "bulb"
+    assert "icon" not in nodes[1]
+    assert any("icon" in n and "非白名单" in n for n in notes)
+
+
+def test_parse_scene_no_icon_field_absent():
+    scene, _ = parse_scene({"theme": "whiteboard", "stations": [
+        {"kind": "flow", "title": "T", "sentences": ["a"],
+         "steps": [{"label": "S", "say": 0}]}]}, "t", "c")
+    assert "icon" not in scene["stations"][0]["steps"][0]
