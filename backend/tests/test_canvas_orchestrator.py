@@ -349,7 +349,8 @@ def test_nonfocus_station_dim():
     必须由 setFrame 按 t 确定性降透明度（聚光灯），禁 CSS 动画。"""
     scene, boxes, tl = _wb_scene_6(["a=1"])
     html = build_scene_html(scene, boxes, tl, "whiteboard")
-    script = html.split("<script>")[1]
+    # Task 3 起有两个 script 块（rough 注入块在前），主 script 恒为最后一块
+    script = html.split("<script>")[-1]
     assert "querySelectorAll('.st')" in script, "必须缓存站点容器 NodeList"
     assert "0.25" in script, "非焦点站必须有降透明度逻辑"
     assert re.search(r"k\s*===\s*idx", script), "透明度必须按相机焦点索引计算"
@@ -389,3 +390,43 @@ def test_parse_scene_no_icon_field_absent():
         {"kind": "flow", "title": "T", "sentences": ["a"],
          "steps": [{"label": "S", "say": 0}]}]}, "t", "c")
     assert "icon" not in scene["stations"][0]["steps"][0]
+
+
+# ── 白板手绘风增强 Task 3: rough.js vendored 注入 + 纸纹主题 ──
+
+
+def _mini_scene():
+    return {"theme": "whiteboard", "stations": [
+        {"kind": "title", "title": "T", "sentences": ["开场。"]},
+        {"kind": "concept", "title": "C",
+         "nodes": [{"label": "A", "say": 0}, {"label": "B", "say": 1}],
+         "links": [[0, 1]], "sentences": ["讲 A。", "讲 B。"]},
+    ]}
+
+
+def _mini_boxes():
+    return layout_stations([s["kind"] for s in _mini_scene()["stations"]], 3840, 2160)
+
+
+def _mini_timeline():
+    scene = _mini_scene()
+    boxes = _mini_boxes()
+    starts, offs = flatten_starts(
+        [s["sentences"] for s in scene["stations"]], [1.0, 1.0, 1.0])
+    return compile_timeline(scene, boxes, starts, offs, total=2.0)
+
+
+def test_inject_rough_script():
+    html = build_scene_html(_mini_scene(), _mini_boxes(), _mini_timeline(),
+                            "whiteboard")
+    assert '<script src' not in html          # 零网络依赖
+    assert "rough" in html and "</script>" in html
+    assert html.count("<script>") >= 2        # 主 script + rough 独立块
+    assert "@keyframes" not in html           # 反目标铁律
+
+
+def test_paper_texture_tokens():
+    html = build_scene_html(_mini_scene(), _mini_boxes(), _mini_timeline(),
+                            "whiteboard")
+    assert "repeating-linear-gradient" in html   # 淡格线
+    assert "radial-gradient" in html             # vignette

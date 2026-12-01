@@ -258,6 +258,8 @@ def compile_timeline(
 _WB_THEME: dict[str, dict[str, str]] = {
     "whiteboard": {
         "body_bg": "#faf7f0",
+        "grid": "rgba(43,42,38,.05)",
+        "vignette": "rgba(43,42,38,.12)",
         "ink": "#2b2a26",
         "accent": "#d97706",
         "muted": "rgba(43,42,38,.55)",
@@ -265,6 +267,8 @@ _WB_THEME: dict[str, dict[str, str]] = {
     },
     "midnight": {
         "body_bg": "#141428",
+        "grid": "rgba(245,245,250,.05)",
+        "vignette": "rgba(0,0,0,.38)",
         "ink": "#f5f5fa",
         "accent": "#ffb84d",
         "muted": "rgba(245,245,250,.45)",
@@ -279,6 +283,82 @@ _FONT_MONO = '"Cascadia Code","Consolas","JetBrains Mono",monospace'
 def _j(raw: Any) -> str:
     """JSON 注入安全化（</ 转义，同 talking_head karaoke 先例）。"""
     return json.dumps(raw, ensure_ascii=False).replace("</", "<\\/")
+
+
+# ── rough.js vendored 注入（白板手绘风 Task 3）──
+
+_ROUGH_JS: str | None = None
+
+# 映射层：页面加载时一次性把卡片 circle/rect/line 替换为 rough 手绘 path
+# （seed = eid 字符码累加哈希，同元素每次加载同 seed → 渲染确定性）；完成后置
+# __roughReady = true（Task 5 画手层依赖）。原节点是 <g data-eid> 或 <line.sk>
+# 时，新 path 承接 data-eid/class/pathLength=100 与 dasharray:100/offset:100
+# 初始样式（grow/stroke 帧动画契约，主 script 按 [pathLength] 选择器驱动）；
+# 无 pathLength 的静态骨架（title 强调笔线）保持常显，不接动画。
+_ROUGH_MAPPING = """(function(){
+function eidSeed(id){ var s=0; for (var i=0; i<id.length; i++) s+=id.charCodeAt(i); return s; }
+var NS='http://www.w3.org/2000/svg';
+var shapes=document.querySelectorAll('.st circle, .st rect, .st line');
+for (var i=0; i<shapes.length; i++){
+  var el=shapes[i], svgRoot=el.ownerSVGElement;
+  if (!svgRoot) continue;
+  var holder=el.closest('[data-eid]');
+  var eid=holder ? holder.getAttribute('data-eid') : '';
+  var opts={seed: eidSeed(eid), roughness: 1.2, bowing: 1};
+  var stroke=el.getAttribute('stroke');
+  if (stroke) opts.stroke=stroke;
+  var sw=parseFloat(el.getAttribute('stroke-width')||'0');
+  if (sw) opts.strokeWidth=sw;
+  var fill=el.getAttribute('fill');
+  if (fill && fill!=='none') opts.fill=fill;
+  var rc=rough.svg(svgRoot), node=null;
+  if (el.tagName==='circle') node=rc.circle(parseFloat(el.getAttribute('cx')), parseFloat(el.getAttribute('cy')), parseFloat(el.getAttribute('r'))*2, opts);
+  else if (el.tagName==='rect') node=rc.rectangle(parseFloat(el.getAttribute('x')), parseFloat(el.getAttribute('y')), parseFloat(el.getAttribute('width')), parseFloat(el.getAttribute('height')), opts);
+  else if (el.tagName==='line') node=rc.line(parseFloat(el.getAttribute('x1')), parseFloat(el.getAttribute('y1')), parseFloat(el.getAttribute('x2')), parseFloat(el.getAttribute('y2')), opts);
+  if (!node) continue;
+  var src=node.querySelectorAll('path');
+  var wrap=document.createElementNS(NS, 'g');
+  var cls=el.getAttribute('class');
+  if (cls) wrap.setAttribute('class', cls);
+  if (el.hasAttribute('data-eid')) wrap.setAttribute('data-eid', eid);
+  var animated=el.hasAttribute('pathLength');
+  for (var p=0; p<src.length; p++){
+    var o=src[p], dst=document.createElementNS(NS, 'path');
+    dst.setAttribute('d', o.getAttribute('d'));
+    var st=o.getAttribute('stroke');
+    if (st) dst.setAttribute('stroke', st);
+    var f=o.getAttribute('fill');
+    if (f) dst.setAttribute('fill', f);
+    var w=o.getAttribute('stroke-width');
+    if (w) dst.setAttribute('stroke-width', w);
+    var cap=o.getAttribute('stroke-linecap') || el.getAttribute('stroke-linecap');
+    if (cap) dst.setAttribute('stroke-linecap', cap);
+    if (animated) {
+      dst.setAttribute('pathLength', '100');
+      dst.setAttribute('style', 'stroke-dasharray:100;stroke-dashoffset:100');
+    }
+    wrap.appendChild(dst);
+  }
+  el.parentNode.replaceChild(wrap, el);
+}
+window.__roughReady=true;
+})();"""
+
+
+def _rough_block() -> str:
+    """rough.min.js（本地 vendored，模块级缓存）+ 映射层 → 独立 <script> 块。
+
+    主 script 块是 Python % 模板（%(tl)s 占位符），rough.min.js 含大量 % 字符
+    绝不能并入该模板——本块独立拼接；内容先做 </ → <\\/ 转义（防 </script>
+    提前闭合，同 _j 先例）。块必须插在主 script 前：映射层同步跑完
+    （__roughReady=true）后主 script 末尾 setFrame(0) 才作用在手绘 DOM 上。
+    """
+    global _ROUGH_JS
+    if _ROUGH_JS is None:
+        p = Path(__file__).parent / "assets" / "rough.min.js"
+        _ROUGH_JS = p.read_text(encoding="utf-8").replace("</", "<\\/")
+    body = _ROUGH_JS + "\n" + _ROUGH_MAPPING.replace("</", "<\\/")
+    return "<script>" + body + "</script>"
 
 
 def _station_body(
@@ -471,7 +551,9 @@ def build_scene_html(
     style = f"""
 * {{ margin:0; padding:0; box-sizing:border-box; }}
 body {{ width:{viewport_w}px; height:{viewport_h}px; overflow:hidden;
-  background:{th["body_bg"]}; font-family:{_FONT_SANS}; }}
+  background:radial-gradient(circle at 50% 45%, rgba(0,0,0,0) 58%, {th["vignette"]} 100%),
+  repeating-linear-gradient(0deg, transparent 0 39px, {th["grid"]} 39px 40px),
+  {th["body_bg"]}; font-family:{_FONT_SANS}; }}
 #stage {{ position:absolute; left:0; top:0; width:{viewport_w}px; height:{viewport_h}px;
   overflow:hidden; }}
 #canvas {{ position:absolute; left:0; top:0; width:{cw}px; height:{ch}px;
@@ -572,7 +654,9 @@ setFrame(0);
         '<!doctype html><html><head><meta charset="utf-8">'
         f"<style>{style}</style></head><body>"
         f'<div id="stage"><div id="canvas">{stations_block}</div></div>'
-        f"<script>{script}</script></body></html>"
+        # rough 块必须在主 script 前：映射层同步完成（__roughReady=true）后，
+        # 主 script 末尾 setFrame(0) 才作用于已手绘化的 DOM
+        f"{_rough_block()}<script>{script}</script></body></html>"
     )
     return html_doc
 
