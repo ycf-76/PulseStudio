@@ -31,6 +31,17 @@ def test_wb_prompt_format_safe():
     assert '{"kind": "title"' in p  # LLM 看到的是合法 JSON 示例
 
 
+def test_wb_prompt_icon_contract():
+    from capabilities.video.services.wb_icons import ICONS
+    assert '"icon"' in _WB_PROMPT
+    assert "bulb" in _WB_PROMPT            # 枚举名清单已注入
+    assert "只准用清单内" in _WB_PROMPT
+
+
+def test_wb_prompt_colloquial_narration():
+    assert "口语" in _WB_PROMPT and "完整句" in _WB_PROMPT
+
+
 @pytest.mark.asyncio
 async def test_whiteboard_ppt_path_falls_back(monkeypatch, tmp_path):
     """whiteboard + ppt_path → 记降级 note 并走 slides（打桩不真渲染）。"""

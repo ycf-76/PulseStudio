@@ -32,6 +32,7 @@ from capabilities.video.services.anim_config import (
 from capabilities.video.services.deck_orchestrator import (
     render_deck_layers,
 )
+from capabilities.video.services.wb_icons import ICONS
 from capabilities.video.skills import resolve_owner, scoped_dir
 
 logger = logging.getLogger(__name__)
@@ -263,34 +264,43 @@ _DEMO_PROMPT = """你是知识点讲解视频的脚本与分镜师。基于内�
 
 
 # whiteboard mode 场景图 prompt（2026-11-29 设计 §5.1：站点白名单 6 kind，
-# LLM 只出站点序列+内容+句数组，坐标/动画/颜色全确定性推断）
-_WB_PROMPT = """你是知识点讲解视频的脚本与分镜师。基于内容输出"白板推演"场景图 JSON。
+# LLM 只出站点序列+内容+句数组，坐标/动画/颜色全确定性推断）。
+# icon 枚举名清单（Task 7）用常量段拼接注入：本 prompt 是 replace 模板（非
+# .format/f-string），字面 JSON 花括号不能进 f-string，故分段拼接常量。
+_WB_ICON_NAMES = ", ".join(sorted(ICONS))
+_WB_PROMPT = ("""你是知识点讲解视频的脚本与分镜师。基于内容输出"白板推演"场景图 JSON。
 
 硬性要求：
 1. 只输出 JSON，无 markdown 包裹、无解释。
 2. 结构：{"theme": "whiteboard|midnight", "stations": [...]}
 3. 站点 kind 白名单（按讲解逻辑选 2-6 个，顺序即叙述顺序）：
    {"kind": "title", "title": str, "subtitle": str, "sentences": [str...]}
-   {"kind": "concept", "title": str, "nodes": [{"label": str, "say": int}],
+   {"kind": "concept", "title": str, "nodes": [{"label": str, "say": int, "icon"?: "名字"}],
     "links": [[int, int]...], "sentences": [str...]}
-   {"kind": "flow", "title": str, "steps": [{"label": str, "say": int}],
+   {"kind": "flow", "title": str, "steps": [{"label": str, "say": int, "icon"?: "名字"}],
     "sentences": [str...]}
    {"kind": "code", "title": str, "language": str, "lines": [str...],
     "highlight": [int...], "sentences": [str...]}
    {"kind": "metric", "title": str, "value": number, "unit": str,
     "decimals": int, "sentences": [str...]}
-   {"kind": "summary", "points": [{"text": str, "say": int}],
+   {"kind": "summary", "points": [{"text": str, "say": int, "icon"?: "名字"}],
     "sentences": [str...]}
-4. sentences 是该站旁白句（全部站点顺序拼接即完整讲稿），每句一句完整的话。
+4. sentences 是该站旁白句（全部站点顺序拼接即完整讲稿），每句一句完整的话：
+   完整句结尾、别把话说一半，多用口语连接词（"那么/接下来/注意"），禁书面
+   长难句。
 5. say 是站内句索引（0 起）：该元素在第几句被讲到时生长。
-6. 技术主题必须有 1 个 code 站（5-10 行真实可读代码）；有数据才加
+6. icon 是 nodes/steps/points 元素的可选字段：只准用清单内名字，可不加。
+   可用名字："""
+   + _WB_ICON_NAMES
+   + """
+7. 技术主题必须有 1 个 code 站（5-10 行真实可读代码）；有数据才加
    metric；结尾用 summary 收束。
-7. 禁止输出坐标/颜色/HTML/动画代码/上述之外任何字段；站点 ≤6。
-8. 总时长按语速 4 字/秒估算控制在 2-4 分钟。
+8. 禁止输出坐标/颜色/HTML/动画代码/上述之外任何字段；站点 ≤6。
+9. 总时长按语速 4 字/秒估算控制在 2-4 分钟。
 
 内容：
 {content}
-"""
+""")
 
 
 def _extract_json(raw: str) -> dict[str, Any] | None:
