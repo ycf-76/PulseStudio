@@ -159,23 +159,23 @@ flowchart LR
 
 ## 🖼️ 真实产物
 
-这些卡片来自卡片引擎的实际渲染输出，六个使用场景 × 六套视觉主题：
+这些卡片来自卡片引擎的实际渲染输出——六种版式骨架 × 六套视觉主题 × 六个使用场景：
 
 <p align="center">
-  <img src="assets/readme/showcase/real-1.jpg?v=3" width="31%" alt="图文卡片：本地跑大模型的五个前提（极客终端风）">
+  <img src="assets/readme/showcase/real-1.jpg?v=4" width="31%" alt="图文卡片：本地跑大模型（极客终端 · 数据强调卡）">
   &nbsp;
-  <img src="assets/readme/showcase/real-2.jpg?v=3" width="31%" alt="图文卡片：一周通勤穿搭公式（多巴胺亮色风）">
+  <img src="assets/readme/showcase/real-2.jpg?v=4" width="31%" alt="图文卡片：一周通勤穿搭公式（多巴胺亮色 · 矩阵 Bento）">
   &nbsp;
-  <img src="assets/readme/showcase/real-3.jpg?v=3" width="31%" alt="图文卡片：巷子里的手冲小店（手账贴纸风）">
+  <img src="assets/readme/showcase/real-3.jpg?v=4" width="31%" alt="图文卡片：巷子里的手冲小店（手账贴纸 · 时间线）">
 </p>
 <p align="center">
-  <img src="assets/readme/showcase/real-4.jpg?v=3" width="31%" alt="图文卡片：独居消费报告（高奢黑金风）">
+  <img src="assets/readme/showcase/real-4.jpg?v=4" width="31%" alt="图文卡片：独居消费报告（高奢黑金 · 对比表）">
   &nbsp;
-  <img src="assets/readme/showcase/real-5.jpg?v=3" width="31%" alt="图文卡片：affect 还是 effect（奶油温柔风）">
+  <img src="assets/readme/showcase/real-5.jpg?v=4" width="31%" alt="图文卡片：affect 还是 effect（奶油温柔 · 步骤流程）">
   &nbsp;
-  <img src="assets/readme/showcase/real-6.jpg?v=3" width="31%" alt="图文卡片：自律不是靠意志力（瑞士极简风）">
+  <img src="assets/readme/showcase/real-6.jpg?v=4" width="31%" alt="图文卡片：自律不是靠意志力（瑞士极简 · 金句卡）">
 </p>
-<p align="center"><sub>极客终端 · 多巴胺亮色 · 手账贴纸 · 高奢黑金 · 奶油温柔 · 瑞士极简</sub></p>
+<p align="center"><sub>数据卡 · Bento 矩阵 · 时间线 · 对比表 · 步骤流 · 金句 —— 版式骨架；极客终端 · 多巴胺亮色 · 手账贴纸 · 高奢黑金 · 奶油温柔 · 瑞士极简 —— 视觉主题</sub></p>
 <p align="center"><sub>🎨 更多生成案例：<a href="assets/showcase-local">插画系列</a>（吉卜力风铁道与向日葵 ×4 · 海底世界 ×2）</sub></p>
 
 ## 🏗️ 系统架构

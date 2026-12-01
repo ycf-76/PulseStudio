@@ -159,23 +159,23 @@ The 12 agents are not 12 prompts — underneath is a self-built execution and go
 
 ## 🖼️ Real outputs
 
-These cards are actual renders from the card engine — six scenarios × six visual themes:
+These cards are actual renders from the card engine — six layout skeletons × six visual themes × six scenarios:
 
 <p align="center">
-  <img src="assets/readme/showcase/real-1.jpg?v=3" width="31%" alt="Photo-text card: five prerequisites for running LLMs locally (geek terminal style)">
+  <img src="assets/readme/showcase/real-1.jpg?v=4" width="31%" alt="Photo-text card: run LLMs locally (geek terminal · stat card)">
   &nbsp;
-  <img src="assets/readme/showcase/real-2.jpg?v=3" width="31%" alt="Photo-text card: a week of commuter outfit formulas (dopamine bright style)">
+  <img src="assets/readme/showcase/real-2.jpg?v=4" width="31%" alt="Photo-text card: one-week commute outfit formula (dopamine bright · bento grid)">
   &nbsp;
-  <img src="assets/readme/showcase/real-3.jpg?v=3" width="31%" alt="Photo-text card: a pour-over coffee shop in the alley (journal sticker style)">
+  <img src="assets/readme/showcase/real-3.jpg?v=4" width="31%" alt="Photo-text card: a pour-over coffee shop in the alley (journal sticker · timeline)">
 </p>
 <p align="center">
-  <img src="assets/readme/showcase/real-4.jpg?v=3" width="31%" alt="Photo-text card: where the money of solo dwellers goes (luxe noir style)">
+  <img src="assets/readme/showcase/real-4.jpg?v=4" width="31%" alt="Photo-text card: solo-living spending report (luxe noir · compare table)">
   &nbsp;
-  <img src="assets/readme/showcase/real-5.jpg?v=3" width="31%" alt="Photo-text card: affect or effect (cream soft style)">
+  <img src="assets/readme/showcase/real-5.jpg?v=4" width="31%" alt="Photo-text card: affect or effect (cream soft · steps flow)">
   &nbsp;
-  <img src="assets/readme/showcase/real-6.jpg?v=3" width="31%" alt="Photo-text card: discipline is not willpower (Swiss minimal style)">
+  <img src="assets/readme/showcase/real-6.jpg?v=4" width="31%" alt="Photo-text card: discipline is not willpower (Swiss minimal · quote card)">
 </p>
-<p align="center"><sub>Geek terminal · Dopamine bright · Journal sticker · Luxe noir · Cream soft · Swiss minimal</sub></p>
+<p align="center"><sub>Layout skeletons: stat · bento grid · timeline · compare table · steps flow · quote — Visual themes: geek terminal · dopamine bright · journal sticker · luxe noir · cream soft · Swiss minimal</sub></p>
 <p align="center"><sub>🎨 More generated examples: <a href="assets/showcase-local">illustration series</a> (Ghibli-style railways & sunflowers ×4 · underwater world ×2)</sub></p>
 
 ## 🏗️ Architecture
