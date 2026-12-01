@@ -26,13 +26,20 @@
   <video src="https://github.com/user-attachments/assets/b364e1fd-28c3-41f5-8c7e-34a38ad5a445" controls muted width="100%"></video>
 </p>
 
+## 🎨 What is PulseStudio
+
+PulseStudio is an open-source AI operations workbench for content creators. It connects a primary conversational agent, 12 specialized sub-agents, a live trending-topic pool, and real publishing tools — so the agent doesn't just tell you *what to do*, but actually produces the content, reviews it, publishes it, and feeds performance data back into the next round of creation.
+
+Think of it as an operations partner that remembers your account: it knows which trends you're chasing, what you've published, and which formats perform best. It stays with you from trend discovery all the way to post-publish review, instead of starting from zero every time.
+
 ## ✨ Why PulseStudio
 
-- 🔗 **One conversation across the whole pipeline** — trend search, topic selection, copywriting, visuals, compliance review, publishing. No juggling 5+ tools.
-- 🧠 **Topic-pool driven, not one-shot generation** — continuous multi-platform trend monitoring with SimHash dedup + LLM value scoring. Good topics become managed inventory, not chat history.
-- 🚦 **Reviews are real gates, not formalities** — independent audit + human final review before publishing + dedicated visual compliance checks. Risky content never reaches the publishing stage.
-- 🎞️ **One sentence in, a finished video out** — give it a topic, and the agent writes the script, splits shots, generates visuals, narrates, subtitles, and composites the final cut.
-- 💰 **BYOK, cost under your control** — DeepSeek / Qwen / OpenAI / Claude / Gemini / Moonshot / GLM, switchable in the frontend, with per-agent key overrides.
+- **One primary agent across the whole pipeline**: trend search, topic selection, copywriting, visuals, compliance review, publishing — all in a single conversation, no juggling 5+ tools.
+- **Topic-pool driven, not one-shot generation**: continuous multi-platform trend monitoring with SimHash dedup + LLM value scoring, managed like inventory with water-level control — good topics become stock, not chat history.
+- **Reviews are real gates, not formalities**: `audit` (independent, unbiased perspective) plus `final_review` (human confirmation before publishing), with a dedicated compliance check for visuals — risky content never reaches the publishing stage.
+- **One sentence in, a finished video out**: the voiceover-editing pipeline delivers a finished cut from a topic alone — script, storyboard, per-shot images, narration, word-level subtitles, ffmpeg compositing, with confirmation gates controlling spend.
+- **Performance data that teaches the topic pool**: T+7 scheduled recollection of real post performance calibrates topic-scoring weights — the pool is not a cache, it's a learning system.
+- **Engineering-grade orchestration, explainable failures**: skill whitelists control capability boundaries; RPM limiting / token budgets / distributed leases govern every LLM call; retries, circuit breakers, degradation, and model failover as safety nets.
 
 ## 🖥️ What it looks like
 
@@ -87,6 +94,96 @@
   </tr>
 </table>
 
+## 🌊 Core mechanism 1: a topic pool that learns from real performance
+
+Most "AI content" tools are one-way: generate, publish, done. PulseStudio's topic pool is a loop — **real post performance flows back and changes how the next topics are scored**:
+
+```mermaid
+flowchart LR
+    A["Multi-platform trend monitoring<br/>every 10 minutes"] --> B["SimHash dedup<br/>self-implemented 64-bit + Hamming distance"]
+    B --> C["LLM value scoring<br/>by current weights"]
+    C --> D["Topic pool<br/>water-level management · nightly cleanup"]
+    D --> E["Create → Publish"]
+    E --> F["T+7 scheduled recollection<br/>real views / engagement"]
+    F --> G["Calibrate scoring weights"]
+    G --> C
+```
+
+Three details that show the loop is seriously implemented (all in code):
+
+- **SimHash is self-implemented** ([simhash_utils.py](backend/app/pool_monitor/simhash_utils.py)): 64-bit fingerprints + Hamming-distance thresholds — no external service, dedup decisions fully local.
+- **T+7 recollection is a scheduled job** ([performance_collector.py](backend/app/services/performance_collector.py)): scans content published exactly 7 days ago. Seven days bridges the initial traffic spike to capture steady-state performance.
+- **Calibration skips thin data**: with too few samples it refuses to calibrate, preventing two viral posts from distorting the whole scoring system.
+
+## 🎬 Core mechanism 2: AI video & voiceover editing — one sentence in, a finished video out
+
+Video is the heaviest creation pipeline in PulseStudio. Give it one topic, and the main agent orchestrates the whole production chain — script, storyboard, visuals, narration, subtitles, compositing — with live progress at every step:
+
+```mermaid
+flowchart LR
+    A["You give a topic"] --> B["LLM writes the voiceover script<br/>hook + shots + timing + camera"]
+    B --> C{"Confirmation gate"}
+    C -- Draft pushed to the work panel<br/>edit copy/visuals/duration per shot --> D["Per-shot AI images"]
+    D --> E["TTS narration<br/>edge-tts online / piper offline fallback"]
+    E --> F["ffmpeg compositing<br/>9:16 vertical / 16:9 landscape"]
+    F --> G["Overlay enhancement<br/>word-level dynamic subtitles · icons · card animations"]
+    G --> H["Final cut archived to My Workspace<br/>ready to preview"]
+```
+
+Four design choices worth knowing (all from the code, not marketing copy):
+
+- **See the storyboard before spending money**: the first call only produces an editable shot draft (hook, per-shot image prompts, durations, camera moves), pushed live to the work panel. You can edit copy, visuals and durations per shot, add or remove shots — paid image-gen and TTS only run after your confirmation.
+- **Missing parts never break the film**: no image API key? Solid-color placeholders still produce a video. edge-tts unreachable? Automatic fallback to piper for fully local narration. Overlay enhancement failing? You get the original cut back.
+- **Word-level subtitles without whisper**: the overlay builds a word-level timeline straight from the script text (jieba tokenization + per-shot scaling), eliminating mishearings of synthetic audio — in real runs, "90% of people" was once transcribed as "ninety lifetimes of people"; fixed at the source.
+- **Two complementary video routes**: voiceover editing (per-shot images + narration + compositing, cost-controllable) and text2video / image2video (single-clip generation via Wanxiang / Kling / Volcano Ark) by need; existing videos can be transcribed at any time (`video_transcribe`) to extract the voiceover script and subtitles.
+
+## ⚙️ Core mechanism 3: a self-built orchestration kernel under 12 agents
+
+The 12 agents are not 12 prompts — underneath is a self-built execution and governance kernel (`backend/app/engine/`):
+
+- **Skill governance kernel** ([skill_hooks.py](backend/app/engine/governance/skill_hooks.py)): a singleton governance context attached directly to the Skill layer, covering nodes that bypass the regular chain — RPM limiting (default 200), a concurrency semaphore (default 10), a token-budget window (128k with warning threshold), and Redis distributed leases (pushed in pre-call / popped post-call, paired and concurrency-safe). Every LLM call passes the gate, not on the honor system.
+- **Primitive orchestration primitives** ([primitives.py](backend/app/engine/reactor/primitives.py)): unlike Skills with prompt templates and fallbacks, a Primitive has no prompt, no orchestration, one responsibility, returns a dict — the LLM decides which primitives to compose in what order. Failed parameter validation returns a **retryable error** with a fix example and a "this is a parameter problem, not a system fault" hint, so the LLM self-corrects instead of the chain dying.
+- **Native Windows execution sandbox** ([win_native.py](backend/app/sandbox/win_native.py)): derives a Low integrity token and sets mandatory integrity labels — entire disk read-only by default, the only writable area is the workspace, secret files unreadable to sandboxed processes — with a Job Object capping resources and reclaiming the whole process tree. Agents execute real commands, but out-of-bounds writes are stopped at the OS level.
+- **Explainable failures**: retries / circuit-breaking / degradation / automatic model failover, with optional LangSmith end-to-end tracing.
+
+## 🧭 The full content operations loop
+
+1. **Discover**: scheduled multi-platform trend monitoring (every 10 minutes by default, plus persona-driven crawls based on each active user's search history), SimHash dedup + LLM value scoring, settled into the trending-topic pool with nightly watermark cleanup.
+2. **Plan**: viral-note search and arbitrary link collection (`trending_search` / `url_collect`), Qwen-VL analysis of viral patterns and competitors, turning trend opportunities into concrete angles.
+3. **Create**:
+   - **Image-text**: DeepSeek-R1 writes the copy (title / body / hashtags), card planning → Tongyi Wanxiang image generation → DSL rendering.
+   - **AI video**: text2video / image2video for single clips, dispatched to Wanxiang / Kling / Volcano Ark by config.
+   - **AI voiceover editing**: `auto_short_video` from topic to finished cut (see core mechanism 2).
+4. **Review**: `image_review` checks visuals, `audit` checks compliance, `final_review` is the final gate — three levels.
+5. **Publish & review**: Scrapling StealthyFetcher anti-detection browser automation covers the publish pages of 8 creator platforms (Xiaohongshu / Douyin / Kuaishou / Bilibili / Zhihu / WeChat Channels / Weibo / WeChat MP), with storageState QR login and semi-auto by default — content auto-filled, a human confirms before submit. Post-publish performance data flows back through a multi-level fallback chain, T+7 recollection calibrates topic-scoring weights (see core mechanism 1), closing the loop back to step 1.
+
+## 🖼️ Real outputs
+
+These cards are actual renders from the card engine — six scenarios × six visual themes:
+
+<p align="center">
+  <img src="assets/readme/showcase/real-1.jpg?v=3" width="31%" alt="Photo-text card: five prerequisites for running LLMs locally (geek terminal style)">
+  &nbsp;
+  <img src="assets/readme/showcase/real-2.jpg?v=3" width="31%" alt="Photo-text card: a week of commuter outfit formulas (dopamine bright style)">
+  &nbsp;
+  <img src="assets/readme/showcase/real-3.jpg?v=3" width="31%" alt="Photo-text card: a pour-over coffee shop in the alley (journal sticker style)">
+</p>
+<p align="center">
+  <img src="assets/readme/showcase/real-4.jpg?v=3" width="31%" alt="Photo-text card: where the money of solo dwellers goes (luxe noir style)">
+  &nbsp;
+  <img src="assets/readme/showcase/real-5.jpg?v=3" width="31%" alt="Photo-text card: affect or effect (cream soft style)">
+  &nbsp;
+  <img src="assets/readme/showcase/real-6.jpg?v=3" width="31%" alt="Photo-text card: discipline is not willpower (Swiss minimal style)">
+</p>
+<p align="center"><sub>Geek terminal · Dopamine bright · Journal sticker · Luxe noir · Cream soft · Swiss minimal</sub></p>
+<p align="center"><sub>🎨 More generated examples: <a href="assets/showcase-local">illustration series</a> (Ghibli-style railways & sunflowers ×4 · underwater world ×2)</sub></p>
+
+## 🏗️ Architecture
+
+<p align="center">
+  <img src="./assets/readme/architecture.svg" width="100%" alt="PulseStudio five-layer architecture: frontend, gateway, orchestration, capabilities, data — with the trending-topic pool feeding the orchestration layer">
+</p>
+
 ## 🚀 Quick Start
 
 Requirements: Windows 10/11, macOS, or Linux; Python 3.10+ ([uv](https://docs.astral.sh/uv/) recommended); Node.js 18+ (pnpm recommended). Defaults to SQLite with auto-migration on startup — zero configuration.
@@ -125,63 +222,9 @@ pnpm dev                      # http://localhost:5173
 Video and speech-transcription capabilities need optional dependencies: `pip install -e ".[media]"`. For production, switch to MySQL / PostgreSQL via `DATABASE_URL`.
 
 > 📌 **Usage notes**
-> - **Be cautious about fully automated publishing to Xiaohongshu (RED)**: platforms may detect automation, risking rate limits or account flags. PulseStudio enables a human confirmation gate (`final_review`) before publishing by default — we recommend keeping it on.
-> - **Bring your own keys (BYOK)**: a single DeepSeek API key unlocks the entire core pipeline; missing providers fail with clear messages instead of silent errors.
 > - **The web frontend is the recommended experience**: conversations, topic pool, analytics dashboard, and publishing management. The backend also exposes REST APIs and an MCP Server for standalone integration.
-
-## 🎬 AI video & voiceover editing: one sentence in, a finished video out
-
-Video is the heaviest creation pipeline in PulseStudio. Give it one topic, and the main agent orchestrates the whole production chain — script, storyboard, visuals, narration, subtitles, compositing — with live progress at every step:
-
-```mermaid
-flowchart LR
-    A["You give a topic"] --> B["LLM writes the voiceover script<br/>hook + shots + timing + camera"]
-    B --> C{"Confirmation gate"}
-    C -- Draft pushed to the work panel<br/>edit copy/visuals/duration per shot --> D["Per-shot AI images"]
-    D --> E["TTS narration<br/>edge-tts online / piper offline fallback"]
-    E --> F["ffmpeg compositing<br/>9:16 vertical / 16:9 landscape"]
-    F --> G["Overlay enhancement<br/>word-level dynamic subtitles · icons · card animations"]
-    G --> H["Final cut archived to My Workspace<br/>ready to preview"]
-```
-
-Four design choices worth knowing (all from the code, not marketing copy):
-
-- **See the storyboard before spending money**: the first call only produces an editable shot draft, pushed live to the work panel. Paid image-gen and TTS only run after your per-shot confirmation.
-- **Missing parts never break the film**: no image API key? Solid-color placeholders still produce a video. edge-tts unreachable? Automatic fallback to piper for fully local narration. Overlay enhancement failing? You get the original cut back.
-- **Word-level subtitles without whisper**: the overlay builds a word-level timeline straight from the script text (jieba tokenization + per-shot scaling), eliminating mishearings of synthetic audio — in real runs, "90% of people" was once transcribed as "ninety lifetimes of people"; fixed at the source.
-- **Two complementary video routes**: voiceover editing (per-shot images + narration + compositing, cost-controllable) and text2video / image2video (single-clip generation via Wanxiang / Kling / Volcano Ark) by need; existing videos can be transcribed at any time.
-
-## 🧭 The full content operations loop
-
-1. **Discover** — multi-platform trend monitoring every 10 minutes, SimHash dedup + LLM value scoring, settled into the topic pool.
-2. **Plan** — viral-note search and arbitrary link collection, Qwen-VL analysis of viral patterns and competitors, turning trends into concrete angles.
-3. **Create** — photo-text cards (copy → AI images → DSL rendering) · AI video (Wanxiang / Kling / Volcano Ark) · voiceover editing (script → storyboard → narration → final cut).
-4. **Review** — visual compliance checks, content compliance audit, human final review — three gates.
-5. **Publish & review** — semi-auto publishing to 8 creator platforms, performance data flowing back to the dashboard, T+7 re-collection calibrating topic-scoring weights — closing the loop back to step 1.
-
-## 🖼️ Real outputs
-
-<p align="center">
-  <img src="assets/readme/showcase/real-1.jpg?v=3" width="31%" alt="Photo-text card: five prerequisites for running LLMs locally (geek terminal style)">
-  &nbsp;
-  <img src="assets/readme/showcase/real-2.jpg?v=3" width="31%" alt="Photo-text card: a week of commuter outfit formulas (dopamine bright style)">
-  &nbsp;
-  <img src="assets/readme/showcase/real-3.jpg?v=3" width="31%" alt="Photo-text card: a pour-over coffee shop in the alley (journal sticker style)">
-</p>
-<p align="center">
-  <img src="assets/readme/showcase/real-4.jpg?v=3" width="31%" alt="Photo-text card: where the money of solo dwellers goes (luxe noir style)">
-  &nbsp;
-  <img src="assets/readme/showcase/real-5.jpg?v=3" width="31%" alt="Photo-text card: affect or effect (cream soft style)">
-  &nbsp;
-  <img src="assets/readme/showcase/real-6.jpg?v=3" width="31%" alt="Photo-text card: discipline is not willpower (Swiss minimal style)">
-</p>
-<p align="center"><sub>Photo-text cards · actual output of the card engine — six scenarios × six visual themes · 🎨 More generated examples: <a href="assets/showcase-local">illustration series</a></sub></p>
-
-## 🏗️ Architecture
-
-<p align="center">
-  <img src="./assets/readme/architecture.svg" width="100%" alt="PulseStudio five-layer architecture: frontend, gateway, orchestration, capabilities, data — with the trending-topic pool feeding the orchestration layer">
-</p>
+> - **Be cautious about fully automated publishing to Xiaohongshu (RED)**: platforms may detect automation, risking captchas, rate limits, or account flags. PulseStudio enables a **human confirmation gate** (`final_review`) before publishing by default — we recommend keeping it on.
+> - **Bring your own keys (BYOK)**: a single DeepSeek API key unlocks the entire core pipeline; 7 providers (DeepSeek / Qwen / OpenAI / Claude / Gemini / Moonshot / GLM) switchable in the frontend, with per-agent key overrides. Missing providers fail with clear messages instead of silent errors.
 
 <details>
 <summary><strong>🧰 What's already built</strong> (click to expand)</summary>
@@ -191,13 +234,15 @@ Four design choices worth knowing (all from the code, not marketing copy):
 | **Discovery & planning** | Multi-platform trend monitoring (Scrapling stealth crawlers: Xiaohongshu / Douyin / Bilibili), SimHash dedup, LLM value scoring, topic inventory management, viral-note search & collection, viral-pattern analysis, competitor comparison, topic direction generation |
 | **Text & visuals** | Xiaohongshu copy (title / body / hashtags), photo-text card DSL rendering pipeline, Tongyi Wanxiang image generation, Qwen-VL visual analysis, visual compliance checks |
 | **Publishing & integrations** | Publishing adapters with confirmation gates, Xiaohongshu MCP channel, Playwright browser automation (domain whitelist), Feishu Bot / OAuth / Bitable, WeChat iLink Bot, external MCP Server |
-| **Data & operations** | Platform account binding, post-performance collection, analytics dashboard, multi-day scheduled publishing plans, user feedback loop |
-| **Engineering foundation** | 12 built-in agents + 10 ops-team roles, skill whitelists, retry / circuit-breaking / degradation / model failover, LangSmith tracing, zero-config SQLite startup (MySQL / PostgreSQL optional), native Windows execution sandbox (Low integrity token + mandatory integrity labels + Job Object) |
+| **Data & operations** | Platform account binding, post-performance collection, analytics dashboard, multi-day scheduled publishing plans, user feedback loop, T+7 performance recollection and scoring calibration |
+| **Engineering foundation** | 12 built-in agents + 10 ops-team roles, skill whitelists, Skill governance kernel (RPM / concurrency / token budget / leases), Primitive orchestration primitives, retry / circuit-breaking / degradation / model failover, LangSmith tracing, zero-config SQLite startup (MySQL / PostgreSQL optional), native Windows execution sandbox |
 
 </details>
 
 <details>
 <summary><strong>🤖 Built-in agents</strong> (click to expand)</summary>
+
+Every agent is registered in [registry.py](backend/app/agents/registry.py) with a persona, skill whitelist, model routing, and recovery strategy — capability boundaries are declared, not begged for in prompts.
 
 | Agent | Responsibility |
 | --- | --- |
@@ -241,7 +286,7 @@ Full configuration in [backend/.env.example](backend/.env.example). Core entries
 ```text
 ├── frontend/         # Vue 3 + Vite + Pinia + Tailwind web workbench
 ├── backend/
-│   ├── app/          # FastAPI application: agents / pool_monitor / routers & services
+│   ├── app/          # FastAPI application: agents / engine / pool_monitor / routers & services
 │   ├── capabilities/ # Capability layer (topic pool, capability services)
 │   ├── skills/       # Agent-executable skills
 │   ├── alembic/      # Database migrations
