@@ -365,13 +365,52 @@ def _rough_block() -> str:
     return "<script>" + body + "</script>"
 
 
+def _clip_text(text: str, max_units: float) -> str:
+    """按 _char_units 估宽截断，超宽以 … 收尾（确定性，注释小字防溢出）。"""
+    text = str(text).strip()
+    if not text or _char_units(text) <= max_units:
+        return text
+    limit = max(max_units - 0.8, 0.6)
+    acc = 0.0
+    for i, c in enumerate(text):
+        u = 1.0 if ord(c) > 0x2E80 else 0.6
+        if acc + u > limit:
+            return text[:i].rstrip() + "…"
+        acc += u
+    return text
+
+
+def _icon_el(name: str, cx: float, cy: float, size: float, stroke: str) -> str:
+    """手绘图标嵌入（spec §5.4）：viewBox 24x24 的 resolve_icon path 经
+    translate+scale 定位到 (cx,cy) 中心。
+
+    外层 <g class="wb-icon"> 不带 data-eid/pathLength——图标随宿主元素显现
+    （宿主 g[data-eid] 的 opacity 由 setFrame 控制，子树自然继承）；图标
+    path 无 pathLength，不参与 dashoffset 生长契约。size<24 放不下不包。
+    """
+    d = resolve_icon(name) if isinstance(name, str) else None
+    if not d or size < 24:
+        return ""
+    s = size / 24.0
+    sw = min(1.5, max(0.7, 72.0 / size))  # 缩放后有效笔宽 ≈3px（大图标 ≈6px）
+    return (
+        f'<g class="wb-icon" transform="translate({cx - size / 2:.1f},{cy - size / 2:.1f}) '
+        f'scale({s:.3f})" stroke="{stroke}" fill="none" stroke-width="{sw:.2f}" '
+        f'stroke-linecap="round" stroke-linejoin="round"><path d="{d}"/></g>'
+    )
+
+
 def _station_body(
     st: dict[str, Any], box: dict[str, float], elems: list[dict[str, Any]],
     accent: str, muted: str, soft: str, ink: str,
 ) -> str:
-    """单站 DOM/SVG（按 timeline 元素序渲染，id 唯一真源 = timeline）。"""
+    """单站 DOM/SVG（按 timeline 元素序渲染，id 唯一真源 = timeline）。
+
+    手绘风高密度排版（spec §5.4）：circle/rect/line 写原生图元、由 rough
+    映射层加载时手绘化（带 pathLength=100 才接生长动画；无则静态骨架常显，
+    title 强调笔线先例）；图标走 _icon_el；注释小字只取站内已有字段。
+    """
     x, y, w, h = box["x"], box["y"], box["w"], box["h"]
-    by_eid = {e["id"]: e for e in elems}
     parts: list[str] = []
     kind = st.get("kind")
     title = _html_escape(str(st.get("title", "")))
@@ -381,46 +420,68 @@ def _station_body(
             f'<div class="st-h" style="left:48px;top:28px;">{title}</div>'
         )
 
+    def note(text: str, top: float, max_w: float, fs: float,
+             center: bool = False) -> str:
+        """底部注释小字：来源=站内已有字段（首句），估宽截断确定性。"""
+        txt = _html_escape(_clip_text(text, max_w / fs))
+        pos = (f"left:{w / 2:.0f}px;top:{top:.0f}px;transform:translateX(-50%);"
+               if center else f"left:48px;top:{top:.0f}px;")
+        return (f'<div class="st-note" style="{pos}font-size:{fs:.0f}px;">'
+                f'{txt}</div>')
+
     if kind == "title":
+        # 大标题 + 副标题 + 强调笔线 + 大主题图标（右侧偏置构图，字号自适应）
+        zone = w * 0.52
+        t_raw = str(st.get("title", "")).strip() or " "
+        fs_t = min(116.0, max(36.0, zone / max(_char_units(t_raw), 1.0)))
+        title_top = h * 0.26
+        line_y = title_top + fs_t + 20
         for e in elems:
             if e.get("part") == "title":
                 parts.append(
                     f'<div class="t-title" data-eid="{e["id"]}" '
-                    f'style="left:60px;top:{h * 0.30:.0f}px;">{title}</div>'
+                    f'style="left:72px;top:{title_top:.0f}px;font-size:{fs_t:.1f}px;">{title}</div>'
                 )
             elif e.get("part") == "subtitle":
-                sub = _html_escape(str(st.get("subtitle", "")))
+                sub_raw = str(st.get("subtitle", ""))
+                fs_s = min(52.0, max(24.0, zone / max(_char_units(sub_raw), 1.0)))
                 parts.append(
                     f'<div class="t-sub" data-eid="{e["id"]}" '
-                    f'style="left:60px;top:{h * 0.30 + 110:.0f}px;">{sub}</div>'
+                    f'style="left:76px;top:{line_y + 40:.0f}px;font-size:{fs_s:.1f}px;">'
+                    f'{_html_escape(sub_raw)}</div>'
                 )
-        # 标题下强调笔线（静态骨架，随站可见）
+        # 强调笔线（静态骨架，无 pathLength 不接动画——先例）+ 主题图标
         parts.append(
             f'<svg class="st-svg" style="left:0;top:0;" width="{w:.0f}" height="{h:.0f}">'
-            f'<line x1="64" y1="{h * 0.30 + 96:.0f}" x2="{64 + w * 0.34:.0f}" y2="{h * 0.30 + 96:.0f}" '
+            + _icon_el("star", w * 0.72, h * 0.40, min(w * 0.24, h * 0.38, 280.0), accent)
+            + f'<line x1="76" y1="{line_y:.0f}" x2="{76 + min(w * 0.30, 320):.0f}" y2="{line_y:.0f}" '
             f'stroke="{accent}" stroke-width="7" stroke-linecap="round" fill="none"/></svg>'
         )
         return "".join(parts)
 
     if kind == "concept":
         nodes = list(st.get("nodes") or [])
-        cy = h * 0.42
-        r = min(56.0, w / (len(nodes) * 4 + 2)) if nodes else 40.0
-        centers: list[tuple[float, float]] = []
-        for j in range(len(nodes)):
-            cx = w * (j + 1) / (len(nodes) + 1)
-            centers.append((cx, cy))
+        n_nodes = len(nodes)
+        cy = h * 0.40
+        r = min(72.0, w / (n_nodes * 3 + 1)) if n_nodes else 40.0
+        spacing = w / (n_nodes + 1) if n_nodes else w
+        centers: list[tuple[float, float]] = [
+            (w * (j + 1) / (n_nodes + 1), cy) for j in range(n_nodes)
+        ]
         svg_parts: list[str] = []
         for e in elems:
             if e.get("part") == "node" and e.get("idx", 0) < len(centers):
+                node = nodes[e["idx"]]
                 cx, cyj = centers[e["idx"]]
-                label = _html_escape(nodes[e["idx"]]["label"])
+                label = _html_escape(node["label"])
+                fs_lab = min(44.0, max(20.0, spacing * 0.92 / max(_char_units(node["label"]), 1.0)))
                 svg_parts.append(
                     f'<g class="node" data-eid="{e["id"]}">'
                     f'<circle cx="{cx:.0f}" cy="{cyj:.0f}" r="{r:.0f}" pathLength="100" '
                     f'stroke="{ink}" stroke-width="5" fill="{soft}"/>'
-                    f'<text x="{cx:.0f}" y="{cyj + r + 40:.0f}" text-anchor="middle" '
-                    f'class="node-t">{label}</text></g>'
+                    + _icon_el(node.get("icon"), cx, cyj, r * 1.16, accent)
+                    + f'<text x="{cx:.0f}" y="{cyj + r + fs_lab + 12:.0f}" text-anchor="middle" '
+                    f'class="node-t" style="font-size:{fs_lab:.1f}px;">{label}</text></g>'
                 )
             elif e.get("part") == "link":
                 a, b = int(e.get("a", 0)), int(e.get("b", 0))
@@ -432,44 +493,65 @@ def _station_body(
                         f'stroke="{ink}" stroke-width="5" fill="none"/>'
                     )
         # 审查 Important-1：标题此前被 svg_parts 返回路径静默丢弃
+        sents = list(st.get("sentences") or [])
         return (
             heading()
             + f'<svg class="st-svg" style="left:0;top:0;" '
             f'width="{w:.0f}" height="{h:.0f}">{"".join(svg_parts)}</svg>'
+            + (note(sents[0], h - 66, w - 96, 26) if sents else "")
         )
 
     if kind == "flow":
         parts.append(heading())
         steps = list(st.get("steps") or [])
         n = max(len(steps), 1)
-        sw = min(w * 0.8 / n, 320.0)
-        sy = h * 0.38
-        sh = 96.0
-        centers2: list[tuple[float, float]] = []
-        for j in range(n):
-            cx = w * 0.5 + (j - (n - 1) / 2) * (sw + w * 0.8 / max(n, 1) * 0.35)
-            centers2.append((cx, sy))
+        gap = 48.0
+        sw = min(360.0, (w * 0.92 - (n - 1) * gap) / n)
+        sh = 156.0
+        sy = h * 0.32
+        start_x = (w - (n * sw + (n - 1) * gap)) / 2
+        centers2: list[tuple[float, float]] = [
+            (start_x + sw / 2 + j * (sw + gap), sy) for j in range(n)
+        ]
         for e in elems:
             if e.get("part") == "step" and e.get("idx", 0) < len(centers2):
+                step = steps[e["idx"]]
                 cx, syj = centers2[e["idx"]]
-                label = _html_escape(steps[e["idx"]]["label"])
+                label = _html_escape(step["label"])
+                fs_lab = min(36.0, max(16.0, (sw - 44) / max(_char_units(step["label"]), 1.0)))
+                badge_cx, badge_cy = cx - sw / 2 + 4, syj + 4
                 parts.append(
                     f'<g class="node" data-eid="{e["id"]}">'
                     f'<rect x="{cx - sw / 2:.0f}" y="{syj:.0f}" width="{sw:.0f}" height="{sh:.0f}" '
-                    f'rx="14" pathLength="100" stroke="{ink}" stroke-width="5" fill="{soft}"/>'
-                    f'<text x="{cx:.0f}" y="{syj + sh / 2 + 12:.0f}" text-anchor="middle" '
-                    f'class="node-t">{label}</text></g>'
+                    f'rx="16" pathLength="100" stroke="{ink}" stroke-width="5" fill="{soft}"/>'
+                    # 手写风序号：rough 圈徽章 + 数字（随步骤一起生长）
+                    f'<circle cx="{badge_cx:.0f}" cy="{badge_cy:.0f}" r="21" pathLength="100" '
+                    f'stroke="{accent}" stroke-width="4" fill="none"/>'
+                    f'<text x="{badge_cx:.0f}" y="{badge_cy + 9:.0f}" text-anchor="middle" '
+                    f'class="num-t">{e["idx"] + 1}</text>'
+                    + _icon_el(step.get("icon"), cx, syj + sh * 0.36,
+                               min(56.0, sw * 0.26), accent)
+                    + f'<text x="{cx:.0f}" y="{syj + sh * 0.74:.0f}" text-anchor="middle" '
+                    f'class="node-t" style="font-size:{fs_lab:.1f}px;">{label}</text></g>'
                 )
             elif e.get("part") == "arrow":
                 a, b = int(e.get("a", 0)), int(e.get("b", 0))
                 if a < len(centers2) and b < len(centers2):
                     (x1, _), (x2, _) = centers2[a], centers2[b]
                     yy = sy + sh / 2
+                    x_l, x_r = x1 + sw / 2 + 6, x2 - sw / 2 - 6
+                    # rough 箭头带箭头头部：箭杆 + V 形头三笔同 g[data-eid]，共用生长进度
                     parts.append(
-                        f'<line class="sk" data-eid="{e["id"]}" pathLength="100" '
-                        f'x1="{x1 + sw / 2 + 8:.0f}" y1="{yy:.0f}" x2="{x2 - sw / 2 - 8:.0f}" y2="{yy:.0f}" '
-                        f'stroke="{accent}" stroke-width="5" fill="none"/>'
+                        f'<g class="sk" data-eid="{e["id"]}">'
+                        f'<line x1="{x_l:.0f}" y1="{yy:.0f}" x2="{x_r:.0f}" y2="{yy:.0f}" '
+                        f'pathLength="100" stroke="{accent}" stroke-width="5" fill="none" stroke-linecap="round"/>'
+                        f'<line x1="{x_r - 20:.0f}" y1="{yy - 11:.0f}" x2="{x_r:.0f}" y2="{yy:.0f}" '
+                        f'pathLength="100" stroke="{accent}" stroke-width="5" fill="none" stroke-linecap="round"/>'
+                        f'<line x1="{x_r - 20:.0f}" y1="{yy + 11:.0f}" x2="{x_r:.0f}" y2="{yy:.0f}" '
+                        f'pathLength="100" stroke="{accent}" stroke-width="5" fill="none" stroke-linecap="round"/>'
+                        f'</g>'
                     )
+        # heading div 移出 svg（现状先例，Review Focus 5）
         return (
             f'<svg class="st-svg" style="left:0;top:0;" width="{w:.0f}" height="{h:.0f}">'
             + "".join(p for p in parts if not p.startswith('<div class="st-h"'))
@@ -480,12 +562,40 @@ def _station_body(
     if kind == "code":
         parts.append(heading())
         lines = list(st.get("lines") or [])
-        # e2e 目检缺陷5：超宽行被站框裁断 → 字号按最长行自适应（CJK 全角 1.0、
-        # 其余 0.6 等宽估宽），下限 14 保可读性（极长行仍可能溢出，属降级）
+        n_lines = max(len(lines), 1)
+        # e2e 目检缺陷5：超宽行被站框裁断 → 字号按最长行自适应（_char_units 口径），
+        # 并受站框高度约束（行距压缩），下限 14 保可读性（极长行仍可能溢出，属降级）
         max_units = max((_char_units(l) for l in lines), default=1.0)
-        fs = min(38.0, max(14.0, (w - 96) / max(max_units, 1.0)))
-        pitch = fs * 1.7
-        top0 = 110
+        top0 = 132
+        pitch_max = (h - top0 - 70) / n_lines
+        fs = max(14.0, min(44.0, (w - 168) / max(max_units, 1.0), pitch_max / 1.45))
+        pitch = min(fs * 1.75, pitch_max)
+        # 手绘双线窗框（静态骨架，无 pathLength 不接动画——title 笔线先例；
+        # 映射层加载时自动 rough 化）；行号经 .code-line::before attr(data-ln)
+        frame_h = (top0 - 94) + n_lines * pitch + 28
+        # 高亮行手绘下划线：静态骨架（无 data-eid/pathLength 不接动画——title
+        # 笔线先例），随站显现，映射层 rough 化；高亮行号取 timeline type_hl
+        # 元素（id 唯一真源 = timeline，不加新 timeline 契约）
+        hl_underlines: list[str] = []
+        for k in sorted({e.get("idx") for e in elems if e.get("anim") == "type_hl"}):
+            if k >= len(lines):
+                continue
+            u_y = top0 + k * pitch + fs * 1.45
+            u_x2 = min(128 + fs * max(_char_units(str(lines[k])), 2.0), w - 60)
+            hl_underlines.append(
+                f'<line class="hl-u" x1="128" y1="{u_y:.0f}" x2="{u_x2:.0f}" '
+                f'y2="{u_y:.0f}" stroke="{accent}" stroke-width="5" '
+                f'stroke-linecap="round" fill="none"/>'
+            )
+        parts.append(
+            f'<svg class="st-svg" style="left:0;top:0;" width="{w:.0f}" height="{h:.0f}">'
+            f'<rect x="36" y="94" width="{w - 72:.0f}" height="{frame_h:.0f}" rx="18" '
+            f'stroke="{ink}" stroke-width="4" fill="none"/>'
+            f'<rect x="46" y="104" width="{w - 92:.0f}" height="{max(frame_h - 20, 30):.0f}" rx="14" '
+            f'stroke="{ink}" stroke-width="3" fill="none"/>'
+            + "".join(hl_underlines)
+            + f'</svg>'
+        )
         for e in elems:
             if e.get("part") == "line" and e.get("idx", 0) < len(lines):
                 idx = e["idx"]
@@ -493,34 +603,69 @@ def _station_body(
                 hl = ' hl' if e["anim"] == "type_hl" else ""
                 parts.append(
                     f'<div class="code-line{hl}" data-eid="{e["id"]}" data-text="{txt}" '
-                    f'style="left:48px;top:{top0 + idx * pitch:.0f}px;'
+                    f'data-ln="{idx + 1}" '
+                    f'style="left:128px;top:{top0 + idx * pitch:.0f}px;'
                     f'font-size:{fs:.1f}px;">&nbsp;</div>'
                 )
         return "".join(parts)
 
     if kind == "metric":
         parts.append(heading())
+        # 主题图标（静态骨架随站常显；图标 path 不经映射层，原生手绘风）
+        parts.append(
+            f'<svg class="st-svg" style="left:0;top:0;" width="{w:.0f}" height="{h:.0f}">'
+            + _icon_el("target", w * 0.5, h * 0.24, min(120.0, h * 0.16), accent)
+            + "</svg>"
+        )
+        unit = _html_escape(str(st.get("unit", "")))
+        dec = int(st.get("decimals", 0))
+        # count 动画终态文本（toFixed(dec)+unit）估宽自适应大字号
+        display = f"{float(st.get('value', 0)):.{max(dec, 0)}f}" + str(st.get("unit", ""))
+        fs_v = min(200.0, max(60.0, (w - 120) / (0.62 * max(_char_units(display), 1.0))))
         for e in elems:
             if e.get("part") == "value":
-                unit = _html_escape(str(st.get("unit", "")))
-                dec = int(st.get("decimals", 0))
                 parts.append(
                     f'<div class="m-val" data-eid="{e["id"]}" data-unit="{unit}" data-value="{_html_escape(st.get("value", 0))}" '
-                    f'data-dec="{dec}" style="left:48px;top:{h * 0.34:.0f}px;">'
+                    f'data-dec="{dec}" style="left:{w * 0.5:.0f}px;top:{h * 0.36:.0f}px;'
+                    f'font-size:{fs_v:.0f}px;transform:translateX(-50%);">'
                     f'0{unit}</div>'
                 )
+        sents = list(st.get("sentences") or [])
+        if sents:
+            parts.append(note(sents[0], h - 62, w - 120, 26, center=True))
         return "".join(parts)
 
     if kind == "summary":
-        top0 = h * 0.18
+        # 新增标题行（v1 无标题，Review Focus 5）+ 要点行 rough 对勾图标 + 行距加大
+        parts.append(heading())
+        pts = list(st.get("points") or [])
+        n_pts = max(len(pts), 1)
+        top0 = max(h * 0.20, 118.0)
+        spacing = min(112.0, max(78.0, (h - top0 - 96) / n_pts))
         for e in elems:
-            if e.get("part") == "point" and e.get("idx", 0) < len(st.get("points") or []):
+            if e.get("part") == "point" and e.get("idx", 0) < len(pts):
                 idx = e["idx"]
-                txt = _html_escape(st["points"][idx]["text"])
+                p = pts[idx]
+                raw = str(p["text"])
+                budget = max(w - 160.0, 120.0)
+                fs_pt = min(46.0, budget / max(_char_units(raw), 1.0))
+                if fs_pt < 24.0:  # 字号触底仍超宽 → 截断（确定性，不丢上下文）
+                    raw = _clip_text(raw, budget / 24.0)
+                    fs_pt = 24.0
+                # 对勾图标：内联 svg 在 pt-row 内，随行 opacity 一起显现；
+                # point.icon 有值用之，否则默认 check（rough 对勾）
+                icon_name = p.get("icon")
+                d = resolve_icon(icon_name) if isinstance(icon_name, str) else None
+                d = d or resolve_icon("check")
+                icon_svg = (
+                    f'<svg class="wb-icon pt-ic" viewBox="0 0 24 24" width="40" height="40" '
+                    f'fill="none" stroke="{accent}" stroke-width="1.8" '
+                    f'stroke-linecap="round" stroke-linejoin="round"><path d="{d}"/></svg>'
+                )
                 parts.append(
                     f'<div class="pt-row" data-eid="{e["id"]}" '
-                    f'style="left:48px;top:{top0 + idx * 88:.0f}px;">'
-                    f'<span class="pt-dot"></span><span class="pt-t">{txt}</span></div>'
+                    f'style="left:48px;top:{top0 + idx * spacing:.0f}px;font-size:{fs_pt:.1f}px;">'
+                    f'{icon_svg}<span class="pt-t">{_html_escape(raw)}</span></div>'
                 )
         return "".join(parts)
 
@@ -573,15 +718,19 @@ body {{ width:{viewport_w}px; height:{viewport_h}px; overflow:hidden;
 .node {{ opacity:0; }}
 .sk {{ stroke-dasharray:100; stroke-dashoffset:100; }}
 .node circle, .node rect {{ stroke-dasharray:100; stroke-dashoffset:100; }}
+.node .num-t {{ font-size:24px; font-weight:800; fill:{th["accent"]}; }}
+.st-note {{ position:absolute; font-weight:500; color:{th["muted"]}; white-space:nowrap; }}
 .code-line {{ position:absolute; font-family:{_FONT_MONO}; font-size:38px;
   line-height:1.6; color:{th["ink"]}; white-space:pre; }}
 .code-line.hl {{ color:{th["accent"]}; }}
+.code-line::before {{ content:attr(data-ln); position:absolute; left:-88px; top:0; width:64px;
+  text-align:right; color:{th["muted"]}; font-size:0.72em; }}
 .m-val {{ position:absolute; font-size:180px; font-weight:900; color:{th["accent"]};
   opacity:0; }}
 .pt-row {{ position:absolute; font-size:44px; color:{th["ink"]}; opacity:0; white-space:nowrap;
   display:flex; align-items:center; }}
-.pt-dot {{ width:22px; height:22px; border-radius:50%; background:{th["accent"]};
-  display:inline-block; margin-right:22px; flex:none; }}
+.wb-icon {{ flex:none; }}
+.pt-ic {{ margin-right:20px; }}
 """
     script = """
 const TL = %(tl)s;

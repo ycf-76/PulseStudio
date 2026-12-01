@@ -445,3 +445,82 @@ def test_paper_texture_tokens():
                             "whiteboard")
     assert "repeating-linear-gradient" in html   # 淡格线
     assert "radial-gradient" in html             # vignette
+
+
+# ── 白板手绘风增强 Task 4: _station_body 各 kind 排版重做 ──
+
+
+def _scene_with_icons():
+    return {"theme": "whiteboard", "stations": [
+        {"kind": "concept", "title": "核心概念",
+         "nodes": [{"label": "A", "say": 0, "icon": "bulb"},
+                   {"label": "B", "say": 1, "icon": "gear"}],
+         "links": [[0, 1]], "sentences": ["讲 A。", "讲 B。"]},
+    ]}
+
+
+def _scene_summary():
+    return {"theme": "whiteboard", "stations": [
+        {"kind": "summary", "title": "本节要点",
+         "points": [{"text": "要点一", "say": 0}, {"text": "要点二", "say": 1}],
+         "sentences": ["总结一下。"]},
+    ]}
+
+
+def _scene_metric_code():
+    return {"theme": "whiteboard", "stations": [
+        {"kind": "metric", "title": "增长", "value": 42, "unit": "%",
+         "decimals": 0, "sentences": ["增长四成。"]},
+        {"kind": "code", "title": "示例", "language": "python",
+         "lines": ["a = 1", "b = a + 1"], "highlight": [1],
+         "sentences": ["看代码。", "重点这行。"]},
+    ]}
+
+
+def _wb_ready(scene):
+    """沿 _mini_boxes/_mini_timeline 模式：scene → (boxes, timeline)。"""
+    boxes = layout_stations([s["kind"] for s in scene["stations"]], 3840, 2160)
+    n_sent = sum(len(s["sentences"]) for s in scene["stations"])
+    starts, offs = flatten_starts([s["sentences"] for s in scene["stations"]],
+                                  [1.0] * n_sent)
+    tl = compile_timeline(scene, boxes, starts, offs, total=float(n_sent))
+    return boxes, tl
+
+
+def test_concept_station_icon_and_density():
+    # scene 含 icon="bulb" 的 node → HTML 出现该 path 引用；标题存在
+    scene = _scene_with_icons()
+    boxes, tl = _wb_ready(scene)
+    html = build_scene_html(scene, boxes, tl, "whiteboard")
+    assert "wb-icon" in html          # 图标统一 class（渲染层包 <g class="wb-icon">）
+    assert "st-h" in html             # concept 站标题（v1 缺陷1 回归钉）
+
+
+def test_summary_station_has_heading():
+    scene = _scene_summary()
+    boxes, tl = _wb_ready(scene)
+    html = build_scene_html(scene, boxes, tl, "whiteboard")
+    # summary 站新增标题行（v1 无标题）
+    assert html.count('class="st-h"') >= 1
+
+
+def test_metric_code_mechanisms_preserved():
+    scene = _scene_metric_code()
+    boxes, tl = _wb_ready(scene)
+    html = build_scene_html(scene, boxes, tl, "whiteboard")
+    assert 'data-value' in html and 'data-unit' in html and 'data-dec' in html
+    assert 'data-text' in html and 'code-line hl' in html
+
+
+def test_code_highlight_underline_and_new_css():
+    """plan Step 3 剩余项：高亮行手绘下划线；style 块新增 class
+    （行号/注释小字/序号/对勾/图标）随本次改动加入，缺则手绘风元素裸奔。"""
+    scene = _scene_metric_code()
+    boxes, tl = _wb_ready(scene)
+    html = build_scene_html(scene, boxes, tl, "whiteboard")
+    assert 'class="hl-u"' in html            # 高亮行手绘下划线（静态骨架，映射层 rough 化）
+    assert ".code-line::before" in html      # 行号（data-ln）
+    assert ".st-note" in html                # 注释小字
+    assert ".node .num-t" in html            # 手写序号（特异度需压过 .node text 36px）
+    assert ".pt-ic" in html                  # 对勾图标
+    assert ".wb-icon" in html                # 图标统一 class（CSS 规则）
