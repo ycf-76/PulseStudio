@@ -160,10 +160,14 @@ async def _synthesize_sentence(
     text: str,
     output_path: Path,
     voice: str = "zh-CN-XiaoxiaoNeural",
+    rate: str = "+0%",
+    pitch: str = "+0Hz",
 ) -> Path:
     from app.agents.prompts.scripts.tts_edge import synthesize
 
-    return await synthesize(text=text, output_path=output_path, voice=voice)
+    return await synthesize(
+        text=text, output_path=output_path, voice=voice, rate=rate, pitch=pitch
+    )
 
 
 async def _probe_sentence_duration(path: Path) -> float:
@@ -178,16 +182,39 @@ async def _probe_sentence_duration(path: Path) -> float:
         return 0.0
 
 
+def apply_sentence_gaps(durs: list[float], gap: float) -> list[float]:
+    """句间停顿（纯函数，whiteboard 专属）：非末句且非失败句时长加 gap。
+
+    末句豁免（后面没有下一句，加了白等）；probe=0 的失败句/空句豁免
+    （该处无音频，加 gap 会让后续句起点漂移）。gap<=0 原样返回（slides
+    路径零改动）。同步不变量：句 i 时间轴起点 = 旁白音频中句 i 实际
+    起始位置（音频侧静音由拼接时插入，见 _make_silence_mp3）。
+    """
+    if not durs or gap <= 0:
+        return list(durs)
+    out = list(durs)
+    for i in range(len(out) - 1):
+        if out[i] > 0:
+            out[i] += gap
+    return out
+
+
 async def synthesize_sentences(
     sentences: list[str],
     out_dir: Path,
     voice: str = "zh-CN-XiaoxiaoNeural",
+    sentence_gap: float = 0.0,
 ) -> tuple[list[float], list[str]]:
     """逐句 TTS → 句时长列表 + 降级标记（Review Focus 3）。
 
     单句失败 → 该句时长 0.0（聚合时自然并入后续句的静默），notes 记录
     原句，不阻断；全部失败 → notes 非空且 durs 全 0（调用方出降级事件）。
     probe 为 async（await 直调，见 _probe_sentence_duration 实证注释）。
+
+    sentence_gap>0（whiteboard 专属，2026-11-30 设计）：返回的 durs 已含
+    句间 gap，并写 gaps.json（{"i": gap}，句索引→gap 秒，末句与失败句无
+    条目）供拼接侧按索引生成静音插入；gap=0（slides）时长不变、不产出
+    文件。
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     durs: list[float] = []
@@ -205,6 +232,10 @@ async def synthesize_sentences(
             logger.warning("[knowledge_demo] 句 %d TTS 失败（降级）：%s", i, e)
             durs.append(0.0)
             notes.append(f"{text[:24]}: {e}")
+    durs = apply_sentence_gaps(durs, sentence_gap)
+    if sentence_gap > 0:
+        gaps = {i: sentence_gap for i in range(len(durs) - 1) if durs[i] > 0}
+        (out_dir / "gaps.json").write_text(json.dumps(gaps), encoding="utf-8")
     return durs, notes
 
 
@@ -828,3 +859,87 @@ async def _concat_audio(parts: list[Path], out_path: Path) -> None:
         "-i", str(list_file), "-c", "copy", str(out_path),
     ]
     await _run_ffmpeg(cmd)
+
+
+async def _probe_audio_profile(ref: Path) -> tuple[int, str]:
+    """ref 音频采样率/声道布局探测（PyAV → ffprobe → (24000, mono) 回退）。
+
+    对齐 probe_duration 的解析链（silence_detect）：mp3 直拼零转码要求
+    静音与旁白句采样率/声道一致，否则 concat -c copy 破音。回退值
+    24000/mono 即 edge-tts 默认输出规格。
+    """
+    import asyncio
+    import subprocess
+
+    try:
+        import av
+
+        def _av_profile() -> tuple[int, str]:
+            with av.open(str(ref)) as container:
+                for stream in container.streams.audio:
+                    rate = int(getattr(stream, "rate", 0) or 0) or int(
+                        getattr(stream.codec_context, "sample_rate", 0) or 0
+                    )
+                    # PyAV 19 AudioLayout.__str__ 是 repr 风格（"<av.AudioLayout
+                    # 'mono'>"），anullsrc 只认布局名 → 必须取 .name。
+                    layout = str(getattr(stream.layout, "name", "") or "") or "mono"
+                    if rate > 0:
+                        return rate, layout
+            return 0, ""
+
+        rate, layout = await asyncio.to_thread(_av_profile)
+        if rate > 0:
+            return rate, layout
+    except Exception:  # noqa: BLE001 — PyAV 不可用/解析失败走 ffprobe
+        pass
+
+    cmd = [
+        "ffprobe", "-v", "error", "-select_streams", "a:0",
+        "-show_entries", "stream=sample_rate,channel_layout",
+        "-of", "default=nw=1", str(ref),
+    ]
+    rate, layout = 0, ""
+    try:
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, _ = await process.communicate()
+        except (NotImplementedError, OSError):
+            result = await asyncio.to_thread(
+                subprocess.run, cmd, capture_output=True
+            )
+            stdout = result.stdout
+        for line in stdout.decode().splitlines():
+            key, _, val = line.strip().partition("=")
+            if key == "sample_rate" and val.isdigit():
+                rate = int(val)
+            elif key == "channel_layout" and val:
+                layout = val
+    except (OSError, ValueError):
+        pass
+    return rate or 24000, layout or "mono"
+
+
+async def _make_silence_mp3(path: Path, seconds: float, ref: Path) -> Path | None:
+    """生成与 ref 采样率/声道对齐的静音 mp3（句间 gap，Task 8 拼接消费）。
+
+    seconds<=0 → None（调用方跳过）；ffmpeg anullsrc 零源编码，拼接侧
+    （_concat_audio 本体不动）把它组装进 parts 即可。
+    """
+    if seconds <= 0:
+        return None
+    from capabilities.video.skills.smart_cut import _run_ffmpeg
+
+    rate, layout = await _probe_audio_profile(ref)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    await _run_ffmpeg(
+        [
+            "ffmpeg", "-y", "-f", "lavfi",
+            "-i", f"anullsrc=r={rate}:cl={layout}",
+            "-t", f"{seconds:.3f}", str(path),
+        ]
+    )
+    return path

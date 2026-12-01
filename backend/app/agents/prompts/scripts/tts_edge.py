@@ -17,6 +17,7 @@ import edge_tts
 _DEFAULT_VOICE = "zh-CN-XiaoxiaoNeural"
 _DEFAULT_RATE = "+0%"
 _DEFAULT_VOLUME = "+0%"
+_DEFAULT_PITCH = "+0Hz"
 
 VOICES_ZH = {
     "xiaoxiao": "zh-CN-XiaoxiaoNeural",
@@ -41,11 +42,14 @@ async def synthesize(
     voice: str = _DEFAULT_VOICE,
     rate: str = _DEFAULT_RATE,
     volume: str = _DEFAULT_VOLUME,
+    pitch: str = _DEFAULT_PITCH,
 ) -> Path:
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    communicate = edge_tts.Communicate(text, voice, rate=rate, volume=volume)
+    communicate = edge_tts.Communicate(
+        text, voice, rate=rate, volume=volume, pitch=pitch
+    )
     await communicate.save(str(out))
     return out
 

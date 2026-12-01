@@ -10,6 +10,7 @@ from pathlib import Path  # noqa: F401 — fake_synth/断言使用
 from capabilities.video.skills.knowledge_demo import (
     aggregate_page_durations,
     apply_say_at,
+    apply_sentence_gaps,
 )
 
 SENTS = [{"text": "a"}, {"text": "b"}, {"text": "c"}]
@@ -155,3 +156,141 @@ async def test_wire_components_failure_falls_back(tmp_path, monkeypatch):
     assert notes
     assert layers[0][1]["type"] != "component"
     assert layers[0][1]["type"] in ("wipe-h", "wipe-v", "enter")
+
+
+# ── Task 6：TTS pitch/rate 透传 + whiteboard 专属句间 gap ──
+
+
+def test_apply_sentence_gaps():
+    durs = [1.0, 2.0, 3.0]
+    assert apply_sentence_gaps(durs, 0.35) == [1.35, 2.35, 3.0]  # 末句豁免
+    assert apply_sentence_gaps([1.0, 0.0], 0.35) == [1.35, 0.0]  # 失败句豁免
+    assert apply_sentence_gaps(durs, 0) == durs                   # slides 路径
+
+
+def test_apply_sentence_gaps_pure():
+    """纯函数：不改入参（brief Step 1 钉死语义 + 无副作用）。"""
+    durs = [1.0, 2.0]
+    out = apply_sentence_gaps(durs, 0.35)
+    assert durs == [1.0, 2.0] and out == [1.35, 2.0]
+    assert apply_sentence_gaps([2.0], 0.35) == [2.0]  # 单句 = 末句豁免
+    assert apply_sentence_gaps([], 0.35) == []
+
+
+@pytest.mark.asyncio
+async def test_synthesize_sentences_writes_gap(tmp_path, monkeypatch):
+    """whiteboard：sentence_gap>0 → 非末句/非失败句 durs 加 gap + gaps.json。"""
+    import json
+
+    from capabilities.video.skills import knowledge_demo as kd
+
+    async def fake_synth(text, output_path, voice):
+        if "坏句" in text:
+            raise RuntimeError("tts down")
+        Path(output_path).write_bytes(b"x")
+
+    async def fake_probe(p):
+        return 1.0
+
+    monkeypatch.setattr(kd, "_synthesize_sentence", fake_synth)
+    monkeypatch.setattr(kd, "_probe_sentence_duration", fake_probe)
+    durs, notes = await kd.synthesize_sentences(
+        ["句一", "坏句", "句三"], tmp_path, voice="x", sentence_gap=0.35
+    )
+    assert durs == [1.35, 0.0, 1.0]  # 失败句豁免、末句豁免
+    assert notes and "坏句" in notes[0]
+    assert json.loads((tmp_path / "gaps.json").read_text(encoding="utf-8")) == {
+        "0": 0.35
+    }
+
+
+@pytest.mark.asyncio
+async def test_slides_untouched_defaults(tmp_path, monkeypatch):
+    """Review Focus 2：默认调用不带非默认 rate/pitch；gap=0 不产出 gaps.json。"""
+    from capabilities.video.skills import knowledge_demo as kd
+
+    captured = {}
+
+    async def fake_synth(text, output_path, voice, rate="+0%", pitch="+0Hz"):
+        captured.update(voice=voice, rate=rate, pitch=pitch)
+        Path(output_path).write_bytes(b"x")
+
+    async def fake_probe(p):
+        return 1.5
+
+    monkeypatch.setattr(kd, "_synthesize_sentence", fake_synth)
+    monkeypatch.setattr(kd, "_probe_sentence_duration", fake_probe)
+    durs, notes = await kd.synthesize_sentences(["句子"], tmp_path, voice="x")
+    assert captured["rate"] == "+0%" and captured["pitch"] == "+0Hz"
+    assert durs == [1.5] and notes == []
+    assert not (tmp_path / "gaps.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_synthesize_sentence_passes_rate_pitch(tmp_path, monkeypatch):
+    """透传链：_synthesize_sentence 的 rate/pitch 透传 tts_edge.synthesize。"""
+    import app.agents.prompts.scripts.tts_edge as tts_edge
+    from capabilities.video.skills import knowledge_demo as kd
+
+    captured = {}
+
+    async def fake_synth(**kw):
+        captured.update(kw)
+        return Path(kw["output_path"])
+
+    monkeypatch.setattr(tts_edge, "synthesize", fake_synth)
+    await kd._synthesize_sentence(
+        "句", tmp_path / "a.mp3", "x", rate="-8%", pitch="+10Hz"
+    )
+    assert captured["text"] == "句" and captured["voice"] == "x"
+    assert captured["rate"] == "-8%" and captured["pitch"] == "+10Hz"
+
+
+@pytest.mark.asyncio
+async def test_make_silence_mp3_nonpositive_returns_none(tmp_path):
+    """seconds<=0 → 返回 None（调用方跳过），不产生文件。"""
+    from capabilities.video.skills import knowledge_demo as kd
+
+    out = await kd._make_silence_mp3(tmp_path / "sil.mp3", 0, tmp_path / "ref.mp3")
+    assert out is None and not (tmp_path / "sil.mp3").exists()
+
+
+@pytest.mark.asyncio
+async def test_probe_audio_profile_fallback(tmp_path):
+    """ref 不可探测 → 回退 (24000, mono)（edge-tts 默认输出规格）。"""
+    from capabilities.video.skills import knowledge_demo as kd
+
+    assert await kd._probe_audio_profile(tmp_path / "missing.mp3") == (24000, "mono")
+
+
+@pytest.mark.asyncio
+async def test_make_silence_mp3_aligns_ref(tmp_path):
+    """真实 ffmpeg：静音 mp3 采样率/声道对齐 ref（16k≠回退值 24k → 探测生效）。"""
+    import asyncio
+    import subprocess
+
+    import av
+    from capabilities.video.adapters.html_to_video import resolve_ffmpeg
+    from capabilities.video.skills import knowledge_demo as kd
+
+    exe = resolve_ffmpeg()
+    if not exe:
+        pytest.skip("ffmpeg 不可用")
+    ref = tmp_path / "ref.mp3"
+
+    def _gen():
+        subprocess.run(
+            [exe, "-y", "-f", "lavfi", "-i",
+             "sine=frequency=440:sample_rate=16000", "-ac", "1",
+             "-t", "0.5", str(ref)],
+            capture_output=True, check=True,
+        )
+
+    await asyncio.to_thread(_gen)
+    sil = tmp_path / "sil.mp3"
+    out = await kd._make_silence_mp3(sil, 0.35, ref)
+    assert out == sil and sil.is_file() and sil.stat().st_size > 0
+    with av.open(str(sil)) as c:
+        a = c.streams.audio[0]
+        assert int(a.rate) == 16000
+        assert a.layout.name == "mono"
