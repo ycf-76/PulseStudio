@@ -290,15 +290,18 @@ def _j(raw: Any) -> str:
 _ROUGH_JS: str | None = None
 
 # 映射层：页面加载时一次性把卡片 circle/rect/line 替换为 rough 手绘 path
-# （seed = eid 字符码累加哈希，同元素每次加载同 seed → 渲染确定性）；完成后置
+# （seed = eid 字符码累加哈希、初值 1 → 恒 ≥1：vendored PRNG 在 seed=0 时回退
+# Math.random 跨加载不可复现，审查 Important-1；同 eid 每次加载同 seed →
+# 渲染确定性）；完成后置
 # __roughReady = true（Task 5 画手层依赖）。原节点是 <g data-eid> 或 <line.sk>
 # 时，新 path 承接 data-eid/class/pathLength=100 与 dasharray:100/offset:100
 # 初始样式（grow/stroke 帧动画契约，主 script 按 [pathLength] 选择器驱动）；
 # 无 pathLength 的静态骨架（title 强调笔线）保持常显，不接动画。
 _ROUGH_MAPPING = """(function(){
-function eidSeed(id){ var s=0; for (var i=0; i<id.length; i++) s+=id.charCodeAt(i); return s; }
+function eidSeed(id){ var s=1; for (var i=0; i<id.length; i++) s+=id.charCodeAt(i); return s; }
 var NS='http://www.w3.org/2000/svg';
 var shapes=document.querySelectorAll('.st circle, .st rect, .st line');
+var lastRoot=null, rc=null;
 for (var i=0; i<shapes.length; i++){
   var el=shapes[i], svgRoot=el.ownerSVGElement;
   if (!svgRoot) continue;
@@ -311,7 +314,8 @@ for (var i=0; i<shapes.length; i++){
   if (sw) opts.strokeWidth=sw;
   var fill=el.getAttribute('fill');
   if (fill && fill!=='none') opts.fill=fill;
-  var rc=rough.svg(svgRoot), node=null;
+  if (svgRoot!==lastRoot){ rc=rough.svg(svgRoot); lastRoot=svgRoot; }
+  var node=null;
   if (el.tagName==='circle') node=rc.circle(parseFloat(el.getAttribute('cx')), parseFloat(el.getAttribute('cy')), parseFloat(el.getAttribute('r'))*2, opts);
   else if (el.tagName==='rect') node=rc.rectangle(parseFloat(el.getAttribute('x')), parseFloat(el.getAttribute('y')), parseFloat(el.getAttribute('width')), parseFloat(el.getAttribute('height')), opts);
   else if (el.tagName==='line') node=rc.line(parseFloat(el.getAttribute('x1')), parseFloat(el.getAttribute('y1')), parseFloat(el.getAttribute('x2')), parseFloat(el.getAttribute('y2')), opts);

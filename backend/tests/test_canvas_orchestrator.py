@@ -423,6 +423,21 @@ def test_inject_rough_script():
     assert "rough" in html and "</script>" in html
     assert html.count("<script>") >= 2        # 主 script + rough 独立块
     assert "@keyframes" not in html           # 反目标铁律
+    # 插入顺序：rough 块先同步跑完置 __roughReady，主 script 末尾 setFrame(0)
+    # 才作用于手绘化 DOM（顺序回归即手绘形状吃不到帧动画契约）
+    assert html.index("__roughReady") < html.index("setFrame(0)")
+
+
+def test_rough_seed_never_zero():
+    """审查 Important-1：eidSeed 初值 1 → 任何输入（含空 eid——title 静态笔线
+    的 .st-svg 容器与 line 均无 data-eid）seed 恒 ≥1。vendored rough.js 的
+    PRNG 在 seed=0 时回退 Math.random，多笔画 z(t) 对 seed 0 也不做 +1，
+    会退化成跨页面加载不可复现。"""
+    html = build_scene_html(_mini_scene(), _mini_boxes(), _mini_timeline(),
+                            "whiteboard")
+    m = re.search(r"function eidSeed\(id\)\{ var s=(\d+);", html)
+    assert m, "映射层必须存在 eidSeed 哈希函数"
+    assert int(m.group(1)) >= 1, "eidSeed 初值必须 ≥1（0 会触发 Math.random 回退）"
 
 
 def test_paper_texture_tokens():
