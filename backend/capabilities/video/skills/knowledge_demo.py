@@ -205,6 +205,8 @@ async def synthesize_sentences(
     out_dir: Path,
     voice: str = "zh-CN-XiaoxiaoNeural",
     sentence_gap: float = 0.0,
+    rate: str = "+0%",
+    pitch: str = "+0Hz",
 ) -> tuple[list[float], list[str]]:
     """逐句 TTS → 句时长列表 + 降级标记（Review Focus 3）。
 
@@ -216,10 +218,19 @@ async def synthesize_sentences(
     句间 gap，并写 gaps.json（{"i": gap}，句索引→gap 秒，末句与失败句无
     条目）供拼接侧按索引生成静音插入；gap=0（slides）时长不变、不产出
     文件。
+
+    rate/pitch（Task 6 裁定，Task 8 接线）：循环内透传 _synthesize_sentence；
+    默认值时不透传（调用形态与改前逐字节一致，Review Focus 2"默认关闭"，
+    兼容只收 3 参的既有调用方）。
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     durs: list[float] = []
     notes: list[str] = []
+    extra: dict[str, str] = {}
+    if rate != "+0%":
+        extra["rate"] = rate
+    if pitch != "+0Hz":
+        extra["pitch"] = pitch
     for i, text in enumerate(sentences):
         text = str(text or "").strip()
         if not text:
@@ -227,7 +238,7 @@ async def synthesize_sentences(
             continue
         out = out_dir / f"n_{i:03d}.mp3"
         try:
-            await _synthesize_sentence(text, out, voice)
+            await _synthesize_sentence(text, out, voice, **extra)
             durs.append(await _probe_sentence_duration(out))
         except Exception as e:  # noqa: BLE001 — 单句失败降级
             logger.warning("[knowledge_demo] 句 %d TTS 失败（降级）：%s", i, e)
@@ -722,7 +733,15 @@ class KnowledgeDemoSkill(Skill):
             "message": f"白板脚本就绪（{len(stations)} 站）",
         }
 
-        # ── 2) 逐句 TTS（复用链）→ 句前缀和 ──
+        # ── 2) preset → 句间 gap/语速（spec §5.6：解析提前到 TTS 之前）
+        # → 逐句 TTS（Task 6 裁定透传）→ 句前缀和 ──
+        hints = parse_style_hints(parsed.style_hints)
+        preset = str(hints.get("preset") or parsed.preset)
+        sentence_gap, rate = {
+            "slow": (0.5, "-10%"),
+            "normal": (0.35, "-8%"),
+            "fast": (0.2, "-4%"),
+        }.get(preset, (0.35, "-8%"))
         stations_sentences = [list(s.get("sentences") or []) for s in stations]
         sentences = [
             str(x) for page in stations_sentences for x in page if str(x).strip()
@@ -732,7 +751,7 @@ class KnowledgeDemoSkill(Skill):
             return
         tts_dir = work_dir / "tts"
         sent_durs, tts_notes = await synthesize_sentences(
-            sentences, tts_dir, parsed.voice
+            sentences, tts_dir, parsed.voice, sentence_gap=sentence_gap, rate=rate
         )
         degradation.extend(tts_notes)
         total = float(sum(sent_durs))
@@ -755,9 +774,7 @@ class KnowledgeDemoSkill(Skill):
             "message": "旁白合成完成",
         }
 
-        # ── 3) L1/L4 → 生长/镜头时长系数（设计 §8.5）──
-        hints = parse_style_hints(parsed.style_hints)
-        preset = str(hints.get("preset") or parsed.preset)
+        # ── 3) 生长/镜头时长系数（spec §8.5；preset 已在 TTS 前解析）──
         coef = {"slow": 1.5, "fast": 0.7}.get(preset, 1.0)
         grow_dur = 0.5 * coef
         move_dur = 0.7 * coef
@@ -788,9 +805,38 @@ class KnowledgeDemoSkill(Skill):
                 "message": "画布渲染完成",
             }
 
-            # ── 5) 旁白拼接 + SFX → 合流出片 ──
+            # ── 5) 旁白拼接（gaps.json 有条目 → 句间插静音；音画同步不变量：
+            # 句 i 时间轴起点 = 旁白音频中句 i 实际起始位置，静音时长与 durs
+            # 中加的 gap 一一对应）+ SFX → 合流出片。gaps.json 缺失/空 →
+            # 行为与 v1 完全一致 ──
             narration = work_dir / "narration_full.mp3"
-            await _concat_audio(sorted(tts_dir.glob("n_*.mp3")), narration)
+            gaps: dict[int, float] = {}
+            gap_file = tts_dir / "gaps.json"
+            if gap_file.is_file():
+                try:
+                    gaps = {
+                        int(k): float(v)
+                        for k, v in dict(json.loads(
+                            gap_file.read_text(encoding="utf-8")
+                        )).items()
+                    }
+                except (TypeError, ValueError):
+                    gaps = {}
+            parts: list[Path] = []
+            if gaps:
+                for i in range(len(sentences)):
+                    f = tts_dir / f"n_{i:03d}.mp3"
+                    if f.is_file():
+                        parts.append(f)
+                    if i in gaps:
+                        sil = await _make_silence_mp3(
+                            tts_dir / f"sil_{i:03d}.mp3", gaps[i], f
+                        )
+                        if sil is not None:
+                            parts.append(sil)
+            if not parts:
+                parts = sorted(tts_dir.glob("n_*.mp3"))
+            await _concat_audio(parts, narration)
             out_path = scope_dir / "whiteboard.mp4"
             await compose_whiteboard_video(
                 canvas, narration, plan_whiteboard_sfx(tl), out_path

@@ -1,4 +1,8 @@
-"""knowledge_demo whiteboard mode 分支单测（2026-11-29，Task 7）。"""
+"""knowledge_demo whiteboard mode 分支单测（2026-11-29，Task 7）。
+
+Task 8（2026-11-30）：whiteboard 接线——preset→gap/rate 映射提前到 TTS 前、
+synthesize_sentences 签名扩展（Task 6 裁定）、gaps.json 驱动静音拼接。
+"""
 
 import pytest
 
@@ -75,7 +79,7 @@ async def test_whiteboard_render_failure_falls_back(monkeypatch):
     async def boom(*a, **k):
         raise RuntimeError("render boom")
 
-    async def fake_tts(sentences, out_dir, voice="x"):
+    async def fake_tts(sentences, out_dir, voice="x", **kw):
         return [1.0] * len(sentences), []
 
     monkeypatch.setattr(kd, "_resolve_llm", lambda: None)
@@ -92,3 +96,133 @@ async def test_whiteboard_render_failure_falls_back(monkeypatch):
     assert any("回退 slides" in d and "render boom" in d
                for d in chunks[-1]["degradation"])
     assert any(c.get("event") == "whiteboard_render_failed" for c in chunks)
+
+
+# ── Task 8：whiteboard 接线（句间 gap + 语速 + gaps.json 静音拼接）──
+
+
+def test_synthesize_sentences_signature_extends_rate_pitch():
+    """Task 6 裁定：synthesize_sentences 签名扩展 rate/pitch（默认零变化）。"""
+    import inspect
+
+    from capabilities.video.skills import knowledge_demo as kd
+
+    p = inspect.signature(kd.synthesize_sentences).parameters
+    assert p["rate"].default == "+0%"
+    assert p["pitch"].default == "+0Hz"
+
+
+@pytest.mark.asyncio
+async def test_synthesize_sentences_forwards_rate_pitch(tmp_path, monkeypatch):
+    """非默认 rate/pitch 在循环内透传 _synthesize_sentence。"""
+    from capabilities.video.skills import knowledge_demo as kd
+
+    captured = {}
+
+    async def fake_synth(text, out, voice="zh-CN-XiaoxiaoNeural",
+                         rate="+0%", pitch="+0Hz"):
+        captured.update(voice=voice, rate=rate, pitch=pitch)
+        return out
+
+    async def fake_probe(path):
+        return 1.0
+
+    monkeypatch.setattr(kd, "_synthesize_sentence", fake_synth)
+    monkeypatch.setattr(kd, "_probe_sentence_duration", fake_probe)
+    durs, notes = await kd.synthesize_sentences(
+        ["句一", "句二"], tmp_path, "vx", rate="-8%", pitch="+2Hz"
+    )
+    assert captured == {"voice": "vx", "rate": "-8%", "pitch": "+2Hz"}
+    assert durs == [1.0, 1.0] and notes == []
+
+
+async def _run_whiteboard(monkeypatch, preset: str, gaps_payload,
+                          wid: str = "w") -> tuple[dict, list, dict]:
+    """驱动 _execute_whiteboard 全链（打桩 LLM/TTS/渲染/拼接），返回
+    (tts_kwargs, concat_parts, final_chunk)。gaps_payload 为 None 时不写
+    gaps.json（模拟 v1/旧产物），为 "{}" 时写空文件（全豁免场景）。
+    wid 隔离 scope 输出目录（防跨测试 gaps.json 残留）。"""
+    import capabilities.video.services.canvas_orchestrator as co
+    from capabilities.video.skills import knowledge_demo as kd
+
+    skill = KnowledgeDemoSkill()
+    captured: dict = {}
+    concat_parts: list = []
+
+    async def fake_tts(sentences, out_dir, voice="zh-CN-XiaoxiaoNeural", **kw):
+        captured.update(kw)
+        captured["voice"] = voice
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for i in range(len(sentences)):
+            (out_dir / f"n_{i:03d}.mp3").write_bytes(b"ID3fake")
+        if gaps_payload is not None:
+            (out_dir / "gaps.json").write_text(gaps_payload, encoding="utf-8")
+        return [1.0] * len(sentences), []
+
+    async def fake_noop(*a, **k):
+        return None
+
+    async def fake_silence(path, seconds, ref):
+        assert seconds > 0 and ref.is_file()
+        path.write_bytes(b"ID3sil")
+        return path
+
+    async def fake_concat(parts, out_path):
+        concat_parts.extend(parts)
+
+    monkeypatch.setattr(kd, "_resolve_llm", lambda: None)
+    monkeypatch.setattr(kd, "synthesize_sentences", fake_tts)
+    monkeypatch.setattr(kd, "_make_silence_mp3", fake_silence)
+    monkeypatch.setattr(kd, "_concat_audio", fake_concat)
+    monkeypatch.setattr(co, "render_canvas_video", fake_noop)
+    monkeypatch.setattr(co, "compose_whiteboard_video", fake_noop)
+
+    chunks = []
+    async for c in skill.execute({"topic": "测试主题", "mode": "whiteboard",
+                                  "preset": preset,
+                                  "_user_id": "u", "_workflow_id": wid}):
+        chunks.append(c)
+    return captured, concat_parts, chunks[-1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preset,gap,rate", [
+    ("slow", 0.5, "-10%"),
+    ("normal", 0.35, "-8%"),
+    ("fast", 0.2, "-4%"),
+])
+async def test_whiteboard_wires_gap_and_rate(monkeypatch, preset, gap, rate):
+    """brief Step 1：_execute_whiteboard 调 synthesize_sentences 传
+    sentence_gap/rate（preset 解析提到 TTS 前，spec §5.6）。"""
+    captured, _, final = await _run_whiteboard(
+        monkeypatch, preset, gaps_payload='{"0": 0.35, "1": 0.35}',
+        wid="w-gap",
+    )
+    assert final["success"] is True and final["mode"] == "whiteboard"
+    assert captured["sentence_gap"] == gap
+    assert captured["rate"] == rate
+
+
+@pytest.mark.asyncio
+async def test_whiteboard_concat_inserts_silence_by_gaps(monkeypatch):
+    """gaps.json 有条目 → 拼接 [n_000, sil, n_001, sil, n_002]
+    （fallback 场景 3 句：title 2 句 + summary 1 句）。"""
+    _, parts, final = await _run_whiteboard(
+        monkeypatch, "normal", gaps_payload='{"0": 0.35, "1": 0.35}',
+        wid="w-sil",
+    )
+    assert final["success"] is True
+    assert [p.name for p in parts] == [
+        "n_000.mp3", "sil_000.mp3", "n_001.mp3", "sil_001.mp3", "n_002.mp3"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [None, "{}"])
+async def test_whiteboard_concat_without_gaps_is_v1(monkeypatch, payload):
+    """gaps.json 缺失/空 → 拼接与 v1 完全一致（无静音插入）。"""
+    _, parts, final = await _run_whiteboard(
+        monkeypatch, "normal", payload, wid="w-v1"
+    )
+    assert final["success"] is True
+    assert [p.name for p in parts] == ["n_000.mp3", "n_001.mp3", "n_002.mp3"]
