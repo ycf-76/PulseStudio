@@ -836,7 +836,10 @@ class KnowledgeDemoSkill(Skill):
                             parts.append(sil)
             if not parts:
                 parts = sorted(tts_dir.glob("n_*.mp3"))
-            await _concat_audio(parts, narration)
+            # 重编码拼接（音画同步不变量）：copy 直拼在 anullsrc 静音段与
+            # edge-tts 流的接缝处每段引入 ~56ms，线性累积漂移；decode 后
+            # 重编码时长精确。slides 仍走 copy 版，零波及。
+            await _concat_audio_reencoded(parts, narration)
             out_path = scope_dir / "whiteboard.mp4"
             await compose_whiteboard_video(
                 canvas, narration, plan_whiteboard_sfx(tl), out_path
@@ -913,6 +916,41 @@ async def _concat_audio(parts: list[Path], out_path: Path) -> None:
     cmd = [
         "ffmpeg", "-y", "-f", "concat", "-safe", "0",
         "-i", str(list_file), "-c", "copy", str(out_path),
+    ]
+    await _run_ffmpeg(cmd)
+
+
+async def _concat_audio_reencoded(parts: list[Path], out_path: Path) -> None:
+    """旁白拼接（decode → libmp3lame 重编码，whiteboard 专属）。
+
+    mp3 直拼（_concat_audio，-c copy）在 edge-tts 原始流与 ffmpeg 编码的
+    anullsrc 静音段混合时，接缝每段引入 ~56ms 额外（e2e 实测：19 个 gap
+    累计漂移 1.05s，末句人声滞后 1.26s，违反音画同步不变量；v1 纯 n 直拼
+    无此现象）。统一解码重编码后总时长精确（e2e 实测 = Σ部件，漂移归零，
+    仅剩句头固有静音 ~0.2s）。采样率/声道取自首段 profile；码率 48k 对齐
+    edge-tts 输出规格。slides 仍走 _concat_audio（copy），零波及。
+    """
+    from capabilities.video.skills.smart_cut import _run_ffmpeg
+
+    parts = [p for p in parts if p.is_file()]
+    if not parts:
+        raise ValueError("no narration parts")
+    if len(parts) == 1:
+        import shutil
+
+        shutil.copyfile(parts[0], out_path)
+        return
+    rate, layout = await _probe_audio_profile(parts[0])
+    list_file = out_path.parent / "concat.txt"
+    list_file.write_text(
+        "".join(f"file '{p.as_posix()}'\n" for p in parts), encoding="utf-8"
+    )
+    cmd = [
+        "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+        "-i", str(list_file),
+        "-c:a", "libmp3lame", "-b:a", "48k",
+        "-ar", str(rate), "-ac", str(1 if layout == "mono" else 2),
+        str(out_path),
     ]
     await _run_ffmpeg(cmd)
 

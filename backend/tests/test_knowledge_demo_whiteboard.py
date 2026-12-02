@@ -168,12 +168,17 @@ async def _run_whiteboard(monkeypatch, preset: str, gaps_payload,
         return path
 
     async def fake_concat(parts, out_path):
+        captured["concat_copy_called"] = True
+
+    async def fake_concat_reenc(parts, out_path):
+        captured["concat_reenc_called"] = True
         concat_parts.extend(parts)
 
     monkeypatch.setattr(kd, "_resolve_llm", lambda: None)
     monkeypatch.setattr(kd, "synthesize_sentences", fake_tts)
     monkeypatch.setattr(kd, "_make_silence_mp3", fake_silence)
     monkeypatch.setattr(kd, "_concat_audio", fake_concat)
+    monkeypatch.setattr(kd, "_concat_audio_reencoded", fake_concat_reenc)
     monkeypatch.setattr(co, "render_canvas_video", fake_noop)
     monkeypatch.setattr(co, "compose_whiteboard_video", fake_noop)
 
@@ -183,6 +188,61 @@ async def _run_whiteboard(monkeypatch, preset: str, gaps_payload,
                                   "_user_id": "u", "_workflow_id": wid}):
         chunks.append(c)
     return captured, concat_parts, chunks[-1]
+
+
+@pytest.mark.asyncio
+async def test_whiteboard_concat_uses_reencoded_path(monkeypatch):
+    """whiteboard 拼接走重编码路径（音画同步，Review Focus 3）：
+    _concat_audio_reencoded 被调、copy 版 _concat_audio 不被调。"""
+    captured, _, final = await _run_whiteboard(
+        monkeypatch, "normal", gaps_payload='{"0": 0.35}',
+        wid="w-reenc",
+    )
+    assert final["success"] is True
+    assert captured.get("concat_reenc_called") is True
+    assert captured.get("concat_copy_called", False) is False
+
+
+@pytest.mark.asyncio
+async def test_concat_audio_reencoded_uses_lame_transcode(tmp_path, monkeypatch):
+    """_concat_audio_reencoded：多段 → decode→libmp3lame 重编码（48k，采样
+    率/声道取自首段 profile），concat.txt 驱动；单段 → 直接复制（无转码）。"""
+    import capabilities.video.skills.smart_cut as sc
+    from capabilities.video.skills import knowledge_demo as kd
+
+    a = tmp_path / "n_000.mp3"
+    b = tmp_path / "sil_000.mp3"
+    a.write_bytes(b"ID3a")
+    b.write_bytes(b"ID3b")
+
+    async def fake_profile(ref):
+        return 24000, "mono"
+
+    cmds: list[list[str]] = []
+
+    async def fake_ffmpeg(cmd):
+        cmds.append(cmd)
+
+    monkeypatch.setattr(sc, "_run_ffmpeg", fake_ffmpeg)
+    monkeypatch.setattr(kd, "_probe_audio_profile", fake_profile)
+
+    out = tmp_path / "narration.mp3"
+    await kd._concat_audio_reencoded([a, b], out)
+    cmd = cmds[-1]
+    assert "-c:a" in cmd and cmd[cmd.index("-c:a") + 1] == "libmp3lame"
+    assert cmd[cmd.index("-b:a") + 1] == "48k"
+    assert cmd[cmd.index("-ar") + 1] == "24000"
+    assert cmd[cmd.index("-ac") + 1] == "1"
+    assert "-c" not in cmd or "copy" not in cmd[cmd.index("-i") + 2:]
+    list_file = tmp_path / "concat.txt"
+    assert "n_000.mp3" in list_file.read_text(encoding="utf-8")
+    assert "sil_000.mp3" in list_file.read_text(encoding="utf-8")
+
+    # 单段：直接复制，不转码
+    single = tmp_path / "single.mp3"
+    await kd._concat_audio_reencoded([a], single)
+    assert single.read_bytes() == b"ID3a"
+    assert len(cmds) == 1  # 无新 ffmpeg 调用
 
 
 @pytest.mark.asyncio
@@ -206,7 +266,8 @@ async def test_whiteboard_wires_gap_and_rate(monkeypatch, preset, gap, rate):
 @pytest.mark.asyncio
 async def test_whiteboard_concat_inserts_silence_by_gaps(monkeypatch):
     """gaps.json 有条目 → 拼接 [n_000, sil, n_001, sil, n_002]
-    （fallback 场景 3 句：title 2 句 + summary 1 句）。"""
+    （fallback 场景 3 句：title 2 句 + summary 1 句）。gaps.json 有条目 →
+    静音经 _concat_audio_reencoded 重编码拼接（音画同步）。"""
     _, parts, final = await _run_whiteboard(
         monkeypatch, "normal", gaps_payload='{"0": 0.35, "1": 0.35}',
         wid="w-sil",
