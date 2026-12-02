@@ -281,9 +281,23 @@ async def test_whiteboard_concat_inserts_silence_by_gaps(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("payload", [None, "{}"])
 async def test_whiteboard_concat_without_gaps_is_v1(monkeypatch, payload):
-    """gaps.json 缺失/空 → 拼接与 v1 完全一致（无静音插入）。"""
+    """gaps.json 缺失/空 → 组装与 v1 一致（无静音插入）；拼接统一走重编码。"""
     _, parts, final = await _run_whiteboard(
         monkeypatch, "normal", payload, wid="w-v1"
     )
     assert final["success"] is True
     assert [p.name for p in parts] == ["n_000.mp3", "n_001.mp3", "n_002.mp3"]
+
+
+@pytest.mark.asyncio
+async def test_whiteboard_concat_with_broken_gaps_falls_back_to_v1(monkeypatch):
+    """终审 Finding 4：gaps.json 损坏（合法 JSON 但形状非 object，dict()
+    转 dict 抛 TypeError）→ 静默回退 v1 组装（无静音插入），拼接仍走
+    重编码路径成功出片（不 copy、不抛错）。"""
+    captured, parts, final = await _run_whiteboard(
+        monkeypatch, "normal", gaps_payload='[1,2]', wid="w-bad"
+    )
+    assert final["success"] is True and final["mode"] == "whiteboard"
+    assert [p.name for p in parts] == ["n_000.mp3", "n_001.mp3", "n_002.mp3"]
+    assert captured.get("concat_reenc_called") is True
+    assert captured.get("concat_copy_called", False) is False

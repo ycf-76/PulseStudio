@@ -807,8 +807,9 @@ class KnowledgeDemoSkill(Skill):
 
             # ── 5) 旁白拼接（gaps.json 有条目 → 句间插静音；音画同步不变量：
             # 句 i 时间轴起点 = 旁白音频中句 i 实际起始位置，静音时长与 durs
-            # 中加的 gap 一一对应）+ SFX → 合流出片。gaps.json 缺失/空 →
-            # 行为与 v1 完全一致 ──
+            # 中加的 gap 一一对应）+ SFX → 合流出片。gaps.json 缺失/空/损坏 →
+            # 组装与 v1 一致（无静音插入）；拼接统一走重编码（v1 纯 copy
+            # 仅用于 slides 路径）──
             narration = work_dir / "narration_full.mp3"
             gaps: dict[int, float] = {}
             gap_file = tts_dir / "gaps.json"

@@ -496,6 +496,54 @@ def test_concept_station_icon_and_density():
     assert "st-h" in html             # concept 站标题（v1 缺陷1 回归钉）
 
 
+def test_icon_path_growth_only_for_grow_hosts():
+    """终审 Finding 1（spec §5.2）：图标 pathLength 生长入场——grow/stroke
+    宿主（concept 节点/flow 步骤）的 wb-icon path 带 pathLength="100" 与
+    dasharray/offset 初始样式，随宿主同 pp 逐笔生长；静态上下文
+    （title/metric 常显、summary fade 行）不带——否则 dashoffset:100
+    无宿主 pp 驱动会永久隐藏。"""
+    scene = {"theme": "whiteboard", "stations": [
+        {"kind": "title", "title": "T", "sentences": ["开场。"]},
+        {"kind": "concept", "title": "C",
+         "nodes": [{"label": "A", "say": 0, "icon": "bulb"}],
+         "sentences": ["讲 A。"]},
+        {"kind": "flow", "title": "F",
+         "steps": [{"label": "S1", "say": 0, "icon": "gear"}],
+         "sentences": ["流程。"]},
+        {"kind": "metric", "title": "M", "value": 42, "unit": "%",
+         "sentences": ["指标。"]},
+        {"kind": "summary", "title": "S",
+         "points": [{"text": "要点", "say": 0, "icon": "check"}],
+         "sentences": ["总结。"]},
+    ]}
+    boxes, tl = _wb_ready(scene)
+    html = build_scene_html(scene, boxes, tl, "whiteboard")
+
+    def icon_paths(seg: str) -> list[str]:
+        """站段内 wb-icon 容器的 path 元素（站段静态 HTML 中仅图标含 path）。"""
+        out: list[str] = []
+        for m in re.finditer(r'class="wb-icon[^"]*"', seg):
+            pm = re.compile(r'<path [^>]*/>').search(seg, m.end())
+            if pm:
+                out.append(pm.group(0))
+        return out
+
+    segs = html.split('<div class="st"')
+    assert len(segs) == 6  # 前缀 + 5 站（与 scene 顺序一致：确定性渲染）
+    title_seg, concept_seg, flow_seg, metric_seg, summary_seg = segs[1:]
+    for seg, kind in [(concept_seg, "concept"), (flow_seg, "flow")]:
+        paths = icon_paths(seg)
+        assert paths, f"{kind} 站应有 wb-icon path"
+        for p in paths:
+            assert 'pathLength="100"' in p and "stroke-dasharray" in p, (kind, p)
+    for seg, kind in [(title_seg, "title"), (metric_seg, "metric"),
+                      (summary_seg, "summary")]:
+        paths = icon_paths(seg)
+        assert paths, f"{kind} 站应有 wb-icon path"
+        for p in paths:
+            assert "pathLength" not in p, (kind, p)
+
+
 def test_summary_station_has_heading():
     scene = _scene_summary()
     boxes, tl = _wb_ready(scene)

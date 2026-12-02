@@ -292,7 +292,8 @@ _ROUGH_JS: str | None = None
 # 映射层：页面加载时一次性把卡片 circle/rect/line 替换为 rough 手绘 path
 # （seed = eid 字符码累加哈希、初值 1 → 恒 ≥1：vendored PRNG 在 seed=0 时回退
 # Math.random 跨加载不可复现，审查 Important-1；同 eid 每次加载同 seed →
-# 渲染确定性）；完成后置
+# 渲染确定性）；fillStyle 必须保持默认 hachure——rough.js 的 dots/zigzag-line
+# 路径内部含 Math.random，会破坏逐帧确定性。完成后置
 # __roughReady = true（Task 5 画手层依赖）。原节点是 <g data-eid> 或 <line.sk>
 # 时，新 path 承接 data-eid/class/pathLength=100 与 dasharray:100/offset:100
 # 初始样式（grow/stroke 帧动画契约，主 script 按 [pathLength] 选择器驱动）；
@@ -380,23 +381,34 @@ def _clip_text(text: str, max_units: float) -> str:
     return text
 
 
-def _icon_el(name: str, cx: float, cy: float, size: float, stroke: str) -> str:
-    """手绘图标嵌入（spec §5.4）：viewBox 24x24 的 resolve_icon path 经
+def _icon_el(name: str, cx: float, cy: float, size: float, stroke: str,
+             grow: bool = False) -> str:
+    """手绘图标嵌入（spec §5.2/§5.4）：viewBox 24x24 的 resolve_icon path 经
     translate+scale 定位到 (cx,cy) 中心。
 
-    外层 <g class="wb-icon"> 不带 data-eid/pathLength——图标随宿主元素显现
-    （宿主 g[data-eid] 的 opacity 由 setFrame 控制，子树自然继承）；图标
-    path 无 pathLength，不参与 dashoffset 生长契约。size<24 放不下不包。
+    外层 <g class="wb-icon"> 不带 data-eid——图标随宿主元素显现（宿主
+    g[data-eid] 的 opacity 由 setFrame 控制，子树自然继承）。宿主为
+    grow/stroke 类（concept 节点、flow 步骤）时传 grow=True：图标 path 带
+    pathLength="100" 与 dasharray:100/offset:100 初始样式，随宿主进 setFrame
+    的 [pathLength] 循环、以与宿主相同的 pp 逐笔生长（spec §5.2 图标与节点
+    同步逐笔画出）；DOM 顺序保证宿主几何在前，updateHand 取首条
+    [pathLength] path 的选择不受影响。静态上下文（title/metric 常显图标、
+    summary fade 行）不传 grow——无宿主 pp 驱动，dashoffset:100 会永久隐藏。
+    size<24 放不下不包。
     """
     d = resolve_icon(name) if isinstance(name, str) else None
     if not d or size < 24:
         return ""
     s = size / 24.0
-    sw = min(1.5, max(0.7, 72.0 / size))  # 缩放后有效笔宽 ≈3px（大图标 ≈6px）
+    sw = min(1.5, max(0.7, 72.0 / size))  # 有效笔宽 = sw×scale（首档 1.5×scale，scale=size/24）
+    path_attrs = (
+        ' pathLength="100" style="stroke-dasharray:100;stroke-dashoffset:100"'
+        if grow else ""
+    )
     return (
         f'<g class="wb-icon" transform="translate({cx - size / 2:.1f},{cy - size / 2:.1f}) '
         f'scale({s:.3f})" stroke="{stroke}" fill="none" stroke-width="{sw:.2f}" '
-        f'stroke-linecap="round" stroke-linejoin="round"><path d="{d}"/></g>'
+        f'stroke-linecap="round" stroke-linejoin="round"><path d="{d}"{path_attrs}/></g>'
     )
 
 
@@ -479,7 +491,7 @@ def _station_body(
                     f'<g class="node" data-eid="{e["id"]}">'
                     f'<circle cx="{cx:.0f}" cy="{cyj:.0f}" r="{r:.0f}" pathLength="100" '
                     f'stroke="{ink}" stroke-width="5" fill="{soft}"/>'
-                    + _icon_el(node.get("icon"), cx, cyj, r * 1.16, accent)
+                    + _icon_el(node.get("icon"), cx, cyj, r * 1.16, accent, grow=True)
                     + f'<text x="{cx:.0f}" y="{cyj + r + fs_lab + 12:.0f}" text-anchor="middle" '
                     f'class="node-t" style="font-size:{fs_lab:.1f}px;">{label}</text></g>'
                 )
@@ -530,7 +542,7 @@ def _station_body(
                     f'<text x="{badge_cx:.0f}" y="{badge_cy + 9:.0f}" text-anchor="middle" '
                     f'class="num-t">{e["idx"] + 1}</text>'
                     + _icon_el(step.get("icon"), cx, syj + sh * 0.36,
-                               min(56.0, sw * 0.26), accent)
+                               min(56.0, sw * 0.26), accent, grow=True)
                     + f'<text x="{cx:.0f}" y="{syj + sh * 0.74:.0f}" text-anchor="middle" '
                     f'class="node-t" style="font-size:{fs_lab:.1f}px;">{label}</text></g>'
                 )
