@@ -54,6 +54,7 @@ from app.api.routers import (
     memory,
     models,
     my_works,
+    obsidian,
     plugins,
     profile,
     proxy,
@@ -79,6 +80,64 @@ from app.logging_conf import setup_logging
 setup_logging(app_level=settings.log_level)
 
 logger = logging.getLogger(__name__)
+
+# ===== Redis 分发模式：视频任务事件 SSE 桥 =====
+# 独立 worker 进程（app/worker.py）把任务完成/失败事件 XADD 到事件流，
+# API 进程由此协程消费并回推 sse_bus 给前端（docs/Redis队列与多进程容量改造方案.md §6.2）。
+_EVENT_STREAM = "pulse:events:video"
+_EVENT_GROUP = "sse-bridge"
+
+
+async def _video_sse_bridge() -> None:
+    from app.cache import redis_client
+    from app.services.sse_bus import sse_bus
+
+    backend = redis_client._backend()
+    try:
+        await backend.xgroup_create(_EVENT_STREAM, _EVENT_GROUP, id="0", mkstream=True)
+    except Exception as e:
+        if "BUSYGROUP" not in str(e):
+            logger.warning(f"[sse-bridge] 消费组创建失败：{e}")
+            return
+    logger.info("[sse-bridge] 启动：pulse:events:video → sse_bus")
+    consumer = f"api-{os.getpid()}"
+    while True:
+        try:
+            results = await backend.xreadgroup(
+                _EVENT_GROUP, consumer, {_EVENT_STREAM: ">"}, count=20, block=3000
+            )
+            for _stream, messages in results or []:
+                for msg_id, fields in messages:
+                    try:
+                        import json
+
+                        payload = json.loads(
+                            fields.get("payload", "{}")
+                            if isinstance(fields.get("payload", "{}"), str)
+                            else fields["payload"].decode("utf-8")
+                        )
+                        status = payload.pop("status", "succeeded")
+                        workflow_id = payload.pop("workflow_id", "") or payload.get(
+                            "storyboard_id", ""
+                        )
+                        event_type = (
+                            "video_job_succeeded" if status == "succeeded" else "video_job_failed"
+                        )
+                        await sse_bus.publish(workflow_id, event_type, payload)
+                    except Exception as e:
+                        logger.warning(f"[sse-bridge] 事件处理失败（忽略）：{e}")
+                    finally:
+                        try:
+                            mid = msg_id if isinstance(msg_id, str) else msg_id.decode()
+                            await backend.xack(_EVENT_STREAM, _EVENT_GROUP, mid)
+                        except Exception:
+                            pass
+        except asyncio.CancelledError:
+            logger.info("[sse-bridge] 已停止")
+            return
+        except Exception as e:
+            logger.warning(f"[sse-bridge] 消费异常：{e}")
+            await asyncio.sleep(1)
 
 
 @asynccontextmanager
@@ -187,33 +246,55 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         _hstep("Pool monitor", False, str(e))
 
     # 反馈闭环定时任务（T+7 回采 + 权重校准）
+    # 多进程部署：APScheduler 与 WeChat 恢复经 Redis 锁单实例运行（方案 §7.2）
+    # Redis 需先于锁连接（锁依赖 Redis 判定单实例归属）
+    logger.debug("[lifespan] step 4.4: init Redis cache (before scheduler locks)...")
+    try:
+        from app.cache import redis_client
+
+        await redis_client.connect()
+        mode = "Redis" if redis_client.is_connected else "in-memory fallback"
+        logger.info(f"Cache initialized ({mode})")
+    except Exception as e:
+        logger.warning(f"Redis cache init failed: {e}")
+
+    from app.services.scheduler_lock import SchedulerLock
+
+    _scheduler_lock = SchedulerLock("scheduler")
+    _wechat_lock = SchedulerLock("wechat")
+    _scheduler_owned = await _scheduler_lock.try_acquire()
+
     logger.debug("[lifespan] step 4.5: init performance collector scheduler...")
     try:
-        from app.services.performance_collector import (
-            calibrate_weights,
-            collect_performance_7d,
-        )
-        from capabilities.pool_monitor.scheduler import scheduler
+        if not _scheduler_owned:
+            logger.info("Scheduler held by another process, skip performance collector")
+            _hstep("Perf collector", True, "delegated to lock holder")
+        else:
+            from app.services.performance_collector import (
+                calibrate_weights,
+                collect_performance_7d,
+            )
+            from capabilities.pool_monitor.scheduler import scheduler
 
-        scheduler.add_job(
-            collect_performance_7d,
-            "cron",
-            hour=3,
-            minute=0,
-            id="collect_performance_7d",
-            replace_existing=True,
-        )
-        scheduler.add_job(
-            calibrate_weights,
-            "cron",
-            day_of_week="mon",
-            hour=4,
-            minute=0,
-            id="calibrate_weights",
-            replace_existing=True,
-        )
-        logger.info("Performance collector scheduler registered")
-        _hstep("Perf collector", True)
+            scheduler.add_job(
+                collect_performance_7d,
+                "cron",
+                hour=3,
+                minute=0,
+                id="collect_performance_7d",
+                replace_existing=True,
+            )
+            scheduler.add_job(
+                calibrate_weights,
+                "cron",
+                day_of_week="mon",
+                hour=4,
+                minute=0,
+                id="calibrate_weights",
+                replace_existing=True,
+            )
+            logger.info("Performance collector scheduler registered")
+            _hstep("Perf collector", True)
     except Exception as e:
         logger.warning(f"Performance collector scheduler init failed: {e}")
         _hstep("Perf collector", False, str(e))
@@ -237,24 +318,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # 任务清单定时扫描：到期任务执行 + 挂起工作流处理（审核三档/服务端渲染）
     logger.debug("[lifespan] step 4.7: init task plan scheduler...")
     try:
-        from apscheduler.triggers.interval import IntervalTrigger
+        if not _scheduler_owned:
+            logger.info("Scheduler held by another process, skip task plan scheduler")
+            _hstep("Task plan scan", True, "delegated to lock holder")
+        else:
+            from apscheduler.triggers.interval import IntervalTrigger
 
-        from app.services.task_plan import recover_on_startup, run_task_scan
-        from capabilities.pool_monitor.scheduler import scheduler
+            from app.services.task_plan import recover_on_startup, run_task_scan
+            from capabilities.pool_monitor.scheduler import scheduler
 
-        # 启动时收敛重启前 in-flight 的任务
-        await recover_on_startup()
-        scheduler.add_job(
-            run_task_scan,
-            IntervalTrigger(minutes=1),
-            id="task_plan_scan",
-            name="任务清单定时扫描",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-        )
-        logger.info("Task plan scheduler registered (every 1 min)")
-        _hstep("Task plan scan", True)
+            # 启动时收敛重启前 in-flight 的任务
+            await recover_on_startup()
+            scheduler.add_job(
+                run_task_scan,
+                IntervalTrigger(minutes=1),
+                id="task_plan_scan",
+                name="任务清单定时扫描",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+            )
+            logger.info("Task plan scheduler registered (every 1 min)")
+            _hstep("Task plan scan", True)
     except Exception as e:
         logger.warning(f"Task plan scheduler init failed: {e}")
         _hstep("Task plan scan", False, str(e))
@@ -314,28 +399,32 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     logger.debug("[lifespan] step 5.9: auto-restore WeChat bot engines...")
     try:
-        from app.rpa.wechat_bot_engine import _CREDENTIALS_DIR, get_wechat_engine
-
-        _wx_cred_path = Path(_CREDENTIALS_DIR)
-        _wx_restored = 0
-        for _cred_file in _wx_cred_path.glob(".wechat_credentials_*.json"):
-            _wx_uid = _cred_file.stem.replace(".wechat_credentials_", "")
-            try:
-                _wx_eng = get_wechat_engine(_wx_uid)
-                await _wx_eng.start()
-                if _wx_eng.is_logged_in:
-                    _wx_restored += 1
-                    logger.info(f"[lifespan] ✅ WeChat engine restored: user={_wx_uid}")
-                else:
-                    logger.debug(f"[lifespan] WeChat engine not logged in: user={_wx_uid}")
-            except Exception as _wx_e:
-                logger.warning(f"[lifespan] WeChat engine restore failed for {_wx_uid}: {_wx_e}")
-        if _wx_restored > 0:
-            logger.info(f"✅ WeChat bot engines restored: {_wx_restored}")
-            _hstep("WeChat restore", True, f"{_wx_restored} engines")
+        if not await _wechat_lock.try_acquire():
+            logger.info("WeChat engines held by another process, skip restore")
+            _hstep("WeChat restore", True, "delegated to lock holder")
         else:
-            logger.debug("No WeChat bot engines to restore (normal if not configured)")
-            _hstep("WeChat restore", True, "none")
+            from app.rpa.wechat_bot_engine import _CREDENTIALS_DIR, get_wechat_engine
+
+            _wx_cred_path = Path(_CREDENTIALS_DIR)
+            _wx_restored = 0
+            for _cred_file in _wx_cred_path.glob(".wechat_credentials_*.json"):
+                _wx_uid = _cred_file.stem.replace(".wechat_credentials_", "")
+                try:
+                    _wx_eng = get_wechat_engine(_wx_uid)
+                    await _wx_eng.start()
+                    if _wx_eng.is_logged_in:
+                        _wx_restored += 1
+                        logger.info(f"[lifespan] ✅ WeChat engine restored: user={_wx_uid}")
+                    else:
+                        logger.debug(f"[lifespan] WeChat engine not logged in: user={_wx_uid}")
+                except Exception as _wx_e:
+                    logger.warning(f"[lifespan] WeChat engine restore failed for {_wx_uid}: {_wx_e}")
+            if _wx_restored > 0:
+                logger.info(f"✅ WeChat bot engines restored: {_wx_restored}")
+                _hstep("WeChat restore", True, f"{_wx_restored} engines")
+            else:
+                logger.debug("No WeChat bot engines to restore (normal if not configured)")
+                _hstep("WeChat restore", True, "none")
     except Exception as e:
         logger.warning(f"WeChat auto-restore failed: {e}")
         _hstep("WeChat restore", False, str(e))
@@ -391,36 +480,47 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # step 6.5: AI 视频工坊 Worker（异步任务层消费循环 + 启动恢复）
     # 设计依据：docs/VIDEO_ARCHITECTURE_ALIGNMENT_MIGRATION_PLAN.md §4（D1/D6）
+    #           + docs/Redis队列与多进程容量改造方案.md §6.3（backend 分流）
+    _bridge_task: asyncio.Task | None = None
     try:
-        from app.services.sse_bus import sse_bus
-        from capabilities.video.services.video_handlers import register_default_handlers
-        from capabilities.video.services.video_worker import video_worker
+        if settings.queue_backend == "redis":
+            # redis 模式：重任务由独立 worker 进程（python -m app.worker）消费，
+            # API 进程只跑 SSE 桥，把 worker 事件回推前端
+            _bridge_task = asyncio.create_task(_video_sse_bridge(), name="video-sse-bridge")
+            logger.info("Video worker: external process mode (redis queue) + SSE bridge")
+            _hstep("Video worker", True, "external (redis) + sse bridge")
+        else:
+            from app.services.sse_bus import sse_bus
+            from capabilities.video.services.video_handlers import register_default_handlers
+            from capabilities.video.services.video_worker import video_worker
 
-        async def _on_video_job_event(outcome: str, job: dict) -> None:
-            """Video Worker 任务完成/失败 → 推送 SSE 事件给前端。"""
-            workflow_id = job.get("storyboard_id") or job.get("user_id", "")
-            event_type = "video_job_succeeded" if outcome == "succeeded" else "video_job_failed"
-            payload = {
-                "job_id": job["id"],
-                "job_type": job.get("job_type"),
-                "shot_id": job.get("shot_id"),
-                "storyboard_id": job.get("storyboard_id"),
-                "status": outcome,
-                "result_asset_id": job.get("result_asset_id"),
-                "result_url": job.get("result_url"),
-                "error": job.get("error_message") if outcome == "failed" else None,
-            }
-            try:
-                await sse_bus.publish(workflow_id, event_type, payload)
-                logger.info(f"[video_worker] SSE 推送: {event_type} (job={job['id']})")
-            except Exception as e:
-                logger.warning(f"[video_worker] SSE 推送失败（忽略）: {e}")
+            async def _on_video_job_event(outcome: str, job: dict) -> None:
+                """Video Worker 任务完成/失败 → 推送 SSE 事件给前端。"""
+                workflow_id = job.get("storyboard_id") or job.get("user_id", "")
+                event_type = (
+                    "video_job_succeeded" if outcome == "succeeded" else "video_job_failed"
+                )
+                payload = {
+                    "job_id": job["id"],
+                    "job_type": job.get("job_type"),
+                    "shot_id": job.get("shot_id"),
+                    "storyboard_id": job.get("storyboard_id"),
+                    "status": outcome,
+                    "result_asset_id": job.get("result_asset_id"),
+                    "result_url": job.get("result_url"),
+                    "error": job.get("error_message") if outcome == "failed" else None,
+                }
+                try:
+                    await sse_bus.publish(workflow_id, event_type, payload)
+                    logger.info(f"[video_worker] SSE 推送: {event_type} (job={job['id']})")
+                except Exception as e:
+                    logger.warning(f"[video_worker] SSE 推送失败（忽略）: {e}")
 
-        video_worker.on_event = _on_video_job_event
-        register_default_handlers(video_worker)
-        await video_worker.start()
-        logger.info(f"Video worker started (handlers={video_worker.registered_types})")
-        _hstep("Video worker", True, ",".join(video_worker.registered_types))
+            video_worker.on_event = _on_video_job_event
+            register_default_handlers(video_worker)
+            await video_worker.start()
+            logger.info(f"Video worker started (handlers={video_worker.registered_types})")
+            _hstep("Video worker", True, ",".join(video_worker.registered_types))
     except Exception as _vw_err:
         logger.warning(f"[lifespan] video worker init failed: {_vw_err}")
         _hstep("Video worker", False, str(_vw_err))
@@ -481,6 +581,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     _lag_task.cancel()
+
+    # 关闭 SSE 桥与单实例锁
+    if _bridge_task is not None and not _bridge_task.done():
+        _bridge_task.cancel()
+        try:
+            await _bridge_task
+        except asyncio.CancelledError:
+            pass
+    try:
+        await _scheduler_lock.release()
+        await _wechat_lock.release()
+    except Exception as e:
+        logger.warning(f"Scheduler lock release failed: {e}")
 
     # 关闭资源
     # 内置 Playwright 浏览器客户端
@@ -725,6 +838,7 @@ app.include_router(search.router)
 app.include_router(sse.router)
 app.include_router(profile.router)  # 用户画像 API (D18 创作者画像)
 app.include_router(config.router)
+app.include_router(obsidian.router)  # Obsidian 双向集成（出站同步 + 配置）
 app.include_router(skills.router)
 app.include_router(agents.router)
 app.include_router(assets.router)

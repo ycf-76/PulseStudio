@@ -297,6 +297,63 @@ def _new_pulse_id() -> str:
     return generate_ulid()
 
 
+_REVIEW_FIELDS = (
+    "collected_likes",
+    "collected_collects",
+    "collected_comments",
+    "collected_shares",
+    "performance_score",
+)
+
+
+async def update_review_note(user_id: str, perf_id: str, metrics: dict) -> bool:
+    """T+7 回采后把实际表现指标回写进已有笔记的 frontmatter。
+
+    笔记读不到（被用户改名/删除/记录缺失）时降级为全量重同步（幂等自愈）。
+    返回是否成功；任何失败不抛出，仅返回 False。
+    """
+    cfg = await get_user_obsidian_config(user_id)
+    if cfg is None or not cfg.enabled:
+        return False
+
+    async with AsyncSessionLocal() as db:
+        record = (
+            await db.execute(
+                select(ObsidianSyncRecord).where(
+                    ObsidianSyncRecord.perf_id == perf_id,
+                    ObsidianSyncRecord.note_type == "work",
+                )
+            )
+        ).scalar_one_or_none()
+
+    if record is None:
+        await sync_published_work(user_id, perf_id)
+        return True
+
+    try:
+        client = await _build_client(cfg)
+        text = await client.get_text(record.note_path)
+        if text is None:
+            await client.aclose()
+            await sync_published_work(user_id, perf_id)
+            return True
+        for field in _REVIEW_FIELDS:
+            if field not in metrics:
+                continue
+            value = metrics[field]
+            rendered = _yaml_value(value)
+            pattern = rf"^{field}:.*$"
+            if re.search(pattern, text, flags=re.MULTILINE):
+                text = re.sub(pattern, f"{field}: {rendered}", text, count=1, flags=re.MULTILINE)
+            else:
+                text = text.replace("---\n\n", f"{field}: {rendered}\n---\n\n", 1)
+        await client.put_text(record.note_path, text)
+        await client.aclose()
+        return True
+    except Exception:  # noqa: BLE001 回写失败不影响回采主流程
+        return False
+
+
 async def sync_topic(user_id: str, topic_id: str) -> str | None:
     """同步单条收藏选题到 vault。幂等语义同 sync_published_work。"""
     cfg = await get_user_obsidian_config(user_id)
