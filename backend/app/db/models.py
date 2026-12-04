@@ -1042,3 +1042,38 @@ class CredentialAuditLog(Base):
     user_agent: Mapped[str] = mapped_column(String(256), default="", nullable=False)
     detail: Mapped[str] = mapped_column(String(512), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ObsidianUserConfig(Base):
+    """用户级 Obsidian Local REST API 连接配置（按用户各一套 vault）。
+
+    安全约定：API Key 以 AES-GCM 加密入库（AAD = user_id:obsidian），
+    任何接口不得把明文 Key 回传前端。
+    目录字段为 vault 内相对路径（相对于 vault 根）。
+    """
+
+    __tablename__ = "obsidian_user_configs"
+    __table_args__ = (Index("ix_obs_conf_user_id", "user_id", unique=True),)
+
+    id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
+    user_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    base_url: Mapped[str] = mapped_column(
+        String(256), default="https://127.0.0.1:27124", nullable=False
+    )
+    encrypted_api_key: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    # insecure=True 表示走 http://127.0.0.1:27123（插件 Insecure Mode）
+    insecure: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    works_dir: Mapped[str] = mapped_column(String(256), default="PulseStudio/作品", nullable=False)
+    topics_dir: Mapped[str] = mapped_column(String(256), default="PulseStudio/选题", nullable=False)
+    review_dir: Mapped[str] = mapped_column(String(256), default="PulseStudio/复盘", nullable=False)
+    attachments_dir: Mapped[str] = mapped_column(
+        String(256), default="PulseStudio/附件", nullable=False
+    )
+    ingest_dir: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
