@@ -274,6 +274,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 calibrate_weights,
                 collect_performance_7d,
             )
+            from app.services.obsidian_sync import obsidian_sync_all
             from capabilities.pool_monitor.scheduler import scheduler
 
             scheduler.add_job(
@@ -282,6 +283,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 hour=3,
                 minute=0,
                 id="collect_performance_7d",
+                replace_existing=True,
+            )
+            scheduler.add_job(
+                obsidian_sync_all,
+                "cron",
+                hour=3,
+                minute=30,
+                id="obsidian_sync_all",
                 replace_existing=True,
             )
             scheduler.add_job(

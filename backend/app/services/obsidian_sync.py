@@ -475,3 +475,31 @@ async def sync_all_for_user(user_id: str) -> dict:
                 synced += record.status == "synced"
                 failed += record.status == "failed"
     return {"total": total, "synced": synced, "failed": failed}
+
+
+async def obsidian_sync_all() -> dict:
+    """定时任务入口：遍历所有启用了 Obsidian 的用户做全量同步。
+
+    调用方（APScheduler）已由 SchedulerLock 保证单实例运行。
+    """
+    from sqlalchemy import select as _select
+
+    total_all = {"total": 0, "synced": 0, "failed": 0}
+    async with AsyncSessionLocal() as db:
+        enabled_users = (
+            (
+                await db.execute(
+                    _select(ObsidianUserConfig.user_id).where(ObsidianUserConfig.enabled == True)  # noqa: E712
+                )
+            )
+            .scalars()
+            .all()
+        )
+    for uid in enabled_users:
+        try:
+            counts = await sync_all_for_user(uid)
+            for key in total_all:
+                total_all[key] += counts[key]
+        except Exception as exc:  # noqa: BLE001 单用户失败不拖垮整体
+            total_all["failed"] += 1
+    return total_all
