@@ -1077,3 +1077,31 @@ class ObsidianUserConfig(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class ObsidianSyncRecord(Base):
+    """Obsidian 出站同步记录：pulse_id ↔ 源记录映射 + 幂等与附件去重依据。
+
+    perf_id 存源记录 id（work → PublishedContentPerformance.id，
+    topic → TopicPoolItem.id）；pulse_id 是笔记 frontmatter 中的稳定标识，
+    重同步按 (perf_id, note_type) 命中同一 pulse_id 走更新而非新建文件。
+    perf_snapshot 存附件相对路径 → SHA256，用于 hash 去重（内容未变不重传）。
+    """
+
+    __tablename__ = "obsidian_sync_records"
+    __table_args__ = (
+        Index("ix_obs_sync_perf_id", "perf_id"),
+        Index("ix_obs_sync_user_id", "user_id"),
+        Index("ix_obs_sync_perf_type", "perf_id", "note_type", unique=True),
+    )
+
+    pulse_id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
+    user_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    perf_id: Mapped[str] = mapped_column(String(26), nullable=False)
+    note_type: Mapped[str] = mapped_column(String(16), default="work", nullable=False)
+    note_path: Mapped[str] = mapped_column(String(512), default="", nullable=False)
+    attachments: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="synced", nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    perf_snapshot: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
