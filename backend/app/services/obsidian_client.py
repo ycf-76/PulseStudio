@@ -50,16 +50,14 @@ class ObsidianClient:
     """Local REST API 异步客户端（每用户一实例，来自各自配置）。"""
 
     def __init__(self, base_url: str, api_key: str, insecure: bool = False) -> None:
-        # 插件默认自签证书，统一 verify=False；insecure 仅用于告警语义
+        # 插件默认自签证书，统一 verify=False（httpx 对此不产生 Python warning，
+        # 无需 urllib3 抑制——httpx 走 httpcore，不依赖 urllib3）
         self._client = httpx.AsyncClient(
             base_url=base_url.rstrip("/"),
             headers={"Authorization": f"Bearer {api_key}"},
             verify=False,
             timeout=30,
         )
-        import urllib3
-
-        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
     def _vault_url(self, path: str) -> str:
         return _VAULT_PREFIX + urllib.parse.quote(validate_vault_path(path), safe="/")
@@ -89,8 +87,12 @@ class ObsidianClient:
         if resp.status_code >= 300:
             raise ObsidianError(resp.status_code, resp.text[:300])
 
-    async def put_binary(self, path: str, data: bytes, content_type: str) -> None:
-        """整文件写入二进制附件（图片/视频），按传入 MIME 设置 Content-Type。"""
+    async def put_binary(self, path: str, data: bytes | object, content_type: str) -> None:
+        """整文件写入二进制附件（图片/视频）。
+
+        data 支持 bytes 或可读文件对象（httpx 对文件对象走 chunked 流式上传，
+        避免大体积成片整体读入内存）。
+        """
         resp = await self._client.put(
             self._vault_url(path), content=data, headers={"Content-Type": content_type}
         )

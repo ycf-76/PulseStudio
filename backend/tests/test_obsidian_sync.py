@@ -68,22 +68,25 @@ class FakeClient:
         self.puts_text: list[tuple[str, str]] = []
         self.puts_binary: list[tuple[str, bytes, str]] = []
         self.fail = fail
+        self.closed = False
 
     async def put_text(self, path: str, content: str) -> None:
         if self.fail:
             raise ObsidianError(500, "fake failure")
         self.puts_text.append((path, content))
 
-    async def put_binary(self, path: str, data: bytes, content_type: str) -> None:
+    async def put_binary(self, path: str, data, content_type: str) -> None:
         if self.fail:
             raise ObsidianError(500, "fake failure")
+        if hasattr(data, "read"):
+            data = data.read()
         self.puts_binary.append((path, data, content_type))
 
     async def get_text(self, path: str) -> str | None:
         return None
 
     async def aclose(self) -> None:
-        pass
+        self.closed = True
 
 
 @pytest.fixture
@@ -216,10 +219,49 @@ async def test_sync_failure_does_not_raise(session_factory, fake_client):
     result = await obsidian_sync.sync_published_work(USER_ID, perf_id)
 
     assert result is not None  # 返回 pulse_id 而非抛出
+    assert fake_client.closed is True  # 异常路径也必须关闭客户端
     async with session_factory() as db:
         records = (await db.execute(select(ObsidianSyncRecord))).scalars().all()
         assert records[0].status == "failed"
         assert records[0].last_error
+
+
+async def test_attachment_reuploads_after_failed_sync(session_factory, fake_client, tmp_path):
+    """首同步失败（附件没进 vault）后，第二次同步必须重新上传附件。
+
+    失败路径不得把「未成功上传」的 hash 写进快照，否则附件自愈被永久破坏。
+    """
+    await _save_enabled_config()
+    video = tmp_path / "demo.mp4"
+    video.write_bytes(b"fake-video-bytes")
+    perf_id = await _insert_perf(session_factory, local_video_path=str(video))
+
+    fake_client.fail = True
+    await obsidian_sync.sync_published_work(USER_ID, perf_id)
+    assert len(fake_client.puts_binary) == 0
+
+    fake_client.fail = False
+    await obsidian_sync.sync_published_work(USER_ID, perf_id)
+    assert len(fake_client.puts_binary) == 1  # 附件被重新上传
+
+
+async def test_attachment_hash_matches_file_content(session_factory, fake_client, tmp_path):
+    """perf_snapshot 中的 hash 必须等于文件真实 SHA256（流式分块读取的正确性）。"""
+    import hashlib as _hashlib
+
+    await _save_enabled_config()
+    video = tmp_path / "demo.mp4"
+    video.write_bytes(b"fake-video-bytes-for-streaming-hash-check")
+    perf_id = await _insert_perf(session_factory, local_video_path=str(video))
+
+    await obsidian_sync.sync_published_work(USER_ID, perf_id)
+
+    async with session_factory() as db:
+        record = (await db.execute(select(ObsidianSyncRecord))).scalar_one()
+        hashes = record.perf_snapshot["attachment_hashes"].values()
+        assert list(hashes) == [
+            _hashlib.sha256(b"fake-video-bytes-for-streaming-hash-check").hexdigest()
+        ]
 
 
 async def test_render_topic_note_and_sync(session_factory, fake_client):

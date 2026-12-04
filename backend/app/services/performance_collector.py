@@ -28,6 +28,17 @@ from app.db.session import AsyncSessionLocal
 
 logger = logging.getLogger(__name__)
 
+# fire-and-forget 任务的强引用池：事件循环对 Task 仅持弱引用，
+# 不持强引用的任务可能在 await 期间被 GC 静默回收（对齐 chat_agent 先例）
+_background_tasks: set = set()
+
+
+def _spawn(coro) -> None:
+    """创建后台任务并持有强引用，完成后自动移除。"""
+    task = asyncio.get_running_loop().create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
 
 async def _safe_obsidian_sync(user_id: str, perf_id: str) -> None:
     """发布成功后触发 Obsidian 同步（fire-and-forget，失败只记日志）。
@@ -153,7 +164,7 @@ async def record_publication(
             f"platform={platform}, predicted_viral={predicted_viral_score}"
         )
         # Obsidian 出站同步（fire-and-forget，失败不影响发布）
-        asyncio.get_running_loop().create_task(_safe_obsidian_sync(user_id, record.id))
+        _spawn(_safe_obsidian_sync(user_id, record.id))
         return record.id
 
 
@@ -223,7 +234,7 @@ async def collect_performance_7d() -> int:
                 )
                 collected += 1
                 # Obsidian 复盘回写（fire-and-forget，失败不影响回采）
-                asyncio.get_running_loop().create_task(
+                _spawn(
                     _safe_obsidian_review(
                         record.user_id,
                         record.id,

@@ -73,7 +73,10 @@ async def put_config(
     payload: ObsidianConfigPayload,
     user_id: str = Depends(get_current_user),
 ):
-    cfg = await save_user_obsidian_config(user_id, payload.model_dump(exclude_none=False))
+    try:
+        cfg = await save_user_obsidian_config(user_id, payload.model_dump(exclude_none=False))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     return _config_view(cfg)
 
 

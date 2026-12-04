@@ -113,3 +113,21 @@ async def test_no_plaintext_key_in_model(session_factory):
         value = getattr(record, column.name)
         if isinstance(value, str):
             assert "sk-test" not in value, f"列 {column.name} 泄漏了明文 Key"
+
+
+async def test_invalid_base_url_rejected(session_factory):
+    """base_url 必须以 http(s):// 开头，拒绝任意协议（防 SSRF 面）。"""
+    with pytest.raises(ValueError):
+        await save_user_obsidian_config(USER_ID, {"base_url": "ftp://127.0.0.1:21"})
+    with pytest.raises(ValueError):
+        await save_user_obsidian_config(USER_ID, {"base_url": "not-a-url"})
+
+
+async def test_empty_dirs_fall_back_to_existing(session_factory):
+    """目录字段传空字符串时不落库（保留默认/已有值），避免拼出非法 vault 路径。"""
+    await save_user_obsidian_config(
+        USER_ID, {"base_url": "https://127.0.0.1:27124", "works_dir": "Custom/Works"}
+    )
+    await save_user_obsidian_config(USER_ID, {"works_dir": ""})
+    record = await get_user_obsidian_config(USER_ID)
+    assert record.works_dir == "Custom/Works"  # 空值不清空已有配置

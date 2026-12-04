@@ -48,7 +48,15 @@ async def save_user_obsidian_config(user_id: str, payload: dict) -> ObsidianUser
         )
         for field in text_fields:
             if field in payload and payload[field] is not None:
-                setattr(record, field, str(payload[field]).strip())
+                value = str(payload[field]).strip()
+                if not value:
+                    # 空字符串不落库：保留默认/已有值，避免拼出非法 vault 路径
+                    continue
+                setattr(record, field, value)
+
+        base_url = record.base_url
+        if base_url is not None and not base_url.startswith(("http://", "https://")):
+            raise ValueError(f"base_url 必须以 http:// 或 https:// 开头: {base_url!r}")
         for field in ("enabled", "insecure"):
             if field in payload and payload[field] is not None:
                 setattr(record, field, bool(payload[field]))

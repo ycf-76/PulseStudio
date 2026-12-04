@@ -181,8 +181,13 @@ async def _upsert_record(
     return record
 
 
-def _sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+def _sha256_file(path: str) -> str:
+    """流式计算文件 SHA256（分块读取，避免大文件整体载入内存）。"""
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _content_type_for(filename: str) -> str:
@@ -226,11 +231,11 @@ async def sync_published_work(user_id: str, perf_id: str) -> str | None:
         ).scalar_one_or_none()
         pulse_id = prev.pulse_id if prev else None
 
-        # 附件：本地文件读取 + hash 与上次快照比对去重
+        # 附件：流式 hash 与上次快照比对去重（不整读进内存，成片可达数百 MB）
         prev_hashes = (prev.perf_snapshot or {}).get("attachment_hashes", {}) if prev else {}
         attachment_rels: list[str] = []
-        attachment_hashes: dict[str, str] = {}
-        uploads: list[tuple[str, bytes, str]] = []
+        attachment_hashes: dict[str, str] = {}  # 仅记录「确认已在 vault 中」的 hash
+        uploads: list[tuple[str, object, str, str]] = []  # (rel, file对象, ctype, digest)
         local_video_path = (perf.local_video_path or "").strip()
         if local_video_path:
             import os
@@ -243,52 +248,53 @@ async def sync_published_work(user_id: str, perf_id: str) -> str | None:
                     else datetime.now(UTC).strftime("%Y-%m-%d")
                 )
                 rel = f"{cfg.attachments_dir.rstrip('/')}/{perf.platform}/{date_part}/{filename}"
-                with open(local_video_path, "rb") as fh:
-                    data = fh.read()
-                digest = _sha256(data)
-                attachment_hashes[rel] = digest
-                if prev_hashes.get(rel) != digest:
-                    uploads.append((rel, data, _content_type_for(filename)))
+                digest = _sha256_file(local_video_path)
+                if prev_hashes.get(rel) == digest:
+                    # 内容未变且上次已确认存在于 vault → 跳过上传
+                    attachment_hashes[rel] = digest
+                else:
+                    fh = open(local_video_path, "rb")
+                    uploads.append((rel, fh, _content_type_for(filename), digest))
                 attachment_rels.append(rel)
 
-        pulse_id = pulse_id or await db.run_sync(lambda _: _new_pulse_id())
+        pulse_id = pulse_id or _new_pulse_id()
         note_path, markdown = render_work_note(
             perf, pulse_id, attachments=attachment_rels, works_dir=cfg.works_dir
         )
 
+        client = None
         try:
             client = await _build_client(cfg)
-            for rel, data, ctype in uploads:
-                await client.put_binary(rel, data, ctype)
+            for rel, fh, ctype, digest in uploads:
+                await client.put_binary(rel, fh, ctype)
+                fh.close()
+                # 上传成功才算「已在 vault」，失败路径不写入快照，保证下次重传
+                attachment_hashes[rel] = digest
             await client.put_text(note_path, markdown)
-            await client.aclose()
-            await _upsert_record(
-                db,
-                user_id=user_id,
-                perf_id=perf_id,
-                note_type="work",
-                pulse_id=pulse_id,
-                note_path=note_path,
-                attachments={"items": attachment_rels},
-                status="synced",
-                last_error=None,
-                perf_snapshot={"attachment_hashes": attachment_hashes},
-            )
-            return pulse_id
+            status_snapshot = attachment_hashes
+            status = "synced"
+            last_error = None
         except Exception as exc:  # noqa: BLE001 同步失败隔离，主流程不受影响
-            await _upsert_record(
-                db,
-                user_id=user_id,
-                perf_id=perf_id,
-                note_type="work",
-                pulse_id=pulse_id,
-                note_path=note_path,
-                attachments={"items": attachment_rels},
-                status="failed",
-                last_error=f"{type(exc).__name__}: {exc}"[:500],
-                perf_snapshot={"attachment_hashes": attachment_hashes},
-            )
-            return pulse_id
+            status_snapshot = dict(prev_hashes) | attachment_hashes  # 保留旧确认 + 本次新确认
+            status = "failed"
+            last_error = f"{type(exc).__name__}: {exc}"[:500]
+        finally:
+            if client is not None:
+                await client.aclose()
+
+        await _upsert_record(
+            db,
+            user_id=user_id,
+            perf_id=perf_id,
+            note_type="work",
+            pulse_id=pulse_id,
+            note_path=note_path,
+            attachments={"items": attachment_rels},
+            status=status,
+            last_error=last_error,
+            perf_snapshot={"attachment_hashes": status_snapshot},
+        )
+        return pulse_id
 
 
 def _new_pulse_id() -> str:
@@ -330,11 +336,11 @@ async def update_review_note(user_id: str, perf_id: str, metrics: dict) -> bool:
         await sync_published_work(user_id, perf_id)
         return True
 
+    client = None
     try:
         client = await _build_client(cfg)
         text = await client.get_text(record.note_path)
         if text is None:
-            await client.aclose()
             await sync_published_work(user_id, perf_id)
             return True
         for field in _REVIEW_FIELDS:
@@ -348,10 +354,12 @@ async def update_review_note(user_id: str, perf_id: str, metrics: dict) -> bool:
             else:
                 text = text.replace("---\n\n", f"{field}: {rendered}\n---\n\n", 1)
         await client.put_text(record.note_path, text)
-        await client.aclose()
         return True
     except Exception:  # noqa: BLE001 回写失败不影响回采主流程
         return False
+    finally:
+        if client is not None:
+            await client.aclose()
 
 
 async def sync_topic(user_id: str, topic_id: str) -> str | None:
@@ -376,40 +384,35 @@ async def sync_topic(user_id: str, topic_id: str) -> str | None:
             )
         ).scalar_one_or_none()
         pulse_id = prev.pulse_id if prev else None
-        pulse_id = pulse_id or await db.run_sync(lambda _: _new_pulse_id())
+        pulse_id = pulse_id or _new_pulse_id()
         note_path, markdown = render_topic_note(topic, pulse_id, topics_dir=cfg.topics_dir)
 
+        client = None
         try:
             client = await _build_client(cfg)
             await client.put_text(note_path, markdown)
-            await client.aclose()
-            await _upsert_record(
-                db,
-                user_id=user_id,
-                perf_id=topic_id,
-                note_type="topic",
-                pulse_id=pulse_id,
-                note_path=note_path,
-                attachments={"items": []},
-                status="synced",
-                last_error=None,
-                perf_snapshot={},
-            )
-            return pulse_id
+            status = "synced"
+            last_error = None
         except Exception as exc:  # noqa: BLE001
-            await _upsert_record(
-                db,
-                user_id=user_id,
-                perf_id=topic_id,
-                note_type="topic",
-                pulse_id=pulse_id,
-                note_path=note_path,
-                attachments={"items": []},
-                status="failed",
-                last_error=f"{type(exc).__name__}: {exc}"[:500],
-                perf_snapshot={},
-            )
-            return pulse_id
+            status = "failed"
+            last_error = f"{type(exc).__name__}: {exc}"[:500]
+        finally:
+            if client is not None:
+                await client.aclose()
+
+        await _upsert_record(
+            db,
+            user_id=user_id,
+            perf_id=topic_id,
+            note_type="topic",
+            pulse_id=pulse_id,
+            note_path=note_path,
+            attachments={"items": []},
+            status=status,
+            last_error=last_error,
+            perf_snapshot={},
+        )
+        return pulse_id
 
 
 async def sync_all_for_user(user_id: str) -> dict:

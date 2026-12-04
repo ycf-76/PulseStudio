@@ -13,12 +13,8 @@ from __future__ import annotations
 
 import os
 import time
-import urllib3
 
 import httpx
-
-# 插件默认自签证书，https 模式下需要抑制告警
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 BASE_URL = os.environ.get("OBSIDIAN_SPIKE_URL", "https://127.0.0.1:27124")
 API_KEY = os.environ.get("OBSIDIAN_SPIKE_KEY", "")
