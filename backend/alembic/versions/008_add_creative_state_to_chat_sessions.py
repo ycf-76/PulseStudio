@@ -16,6 +16,9 @@ depends_on = None
 
 
 def upgrade() -> None:
+    bind = op.get_bind()
+    if "chat_sessions" not in sa.inspect(bind).get_table_names():
+        return
     with op.batch_alter_table("chat_sessions") as batch_op:
         batch_op.add_column(
             sa.Column("creative_state", JSONB, nullable=True),
@@ -23,5 +26,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    bind = op.get_bind()
+    if "chat_sessions" not in sa.inspect(bind).get_table_names():
+        return
     with op.batch_alter_table("chat_sessions") as batch_op:
         batch_op.drop_column("creative_state")

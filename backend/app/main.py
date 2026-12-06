@@ -353,6 +353,53 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.warning(f"Task plan scheduler init failed: {e}")
         _hstep("Task plan scan", False, str(e))
 
+    # loop_state 过期清理：用户不确认的暂停态文件此前会永久留盘。
+    # 启动时先清一次（多 worker 重复执行也无害），再注册每小时任务。
+    logger.debug("[lifespan] step 4.8: cleanup expired loop states...")
+    try:
+        from app.engine.reactor.loop_state import cleanup_expired_loop_states
+
+        _removed = cleanup_expired_loop_states()
+        _hstep("Loop state cleanup", True, f"removed {_removed}")
+    except Exception as e:
+        logger.warning(f"Loop state cleanup failed: {e}")
+        _hstep("Loop state cleanup", False, str(e))
+
+    try:
+        if not _scheduler_owned:
+            logger.info("Scheduler held by another process, skip loop state cleanup scheduler")
+            _hstep("Loop state cleanup scheduler", True, "delegated to lock holder")
+        else:
+            from apscheduler.triggers.interval import IntervalTrigger
+
+            from app.engine.reactor.loop_state import cleanup_expired_loop_states
+            from capabilities.pool_monitor.scheduler import scheduler
+
+            scheduler.add_job(
+                cleanup_expired_loop_states,
+                IntervalTrigger(hours=1),
+                id="loop_state_cleanup",
+                name="loop_state 过期清理",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+            )
+            logger.info("Loop state cleanup scheduler registered (every 1 hour)")
+            _hstep("Loop state cleanup scheduler", True)
+    except Exception as e:
+        logger.warning(f"Loop state cleanup scheduler init failed: {e}")
+        _hstep("Loop state cleanup scheduler", False, str(e))
+
+    # 任务已注册，真正启动调度器（仅持锁进程；此前 pool_startup 被注释后从未启动）
+    try:
+        from app.services.scheduler_start import ensure_scheduler_started
+
+        ensure_scheduler_started(_scheduler_owned)
+        _hstep("APScheduler", True, "started" if _scheduler_owned else "delegated")
+    except Exception as e:
+        logger.warning(f"APScheduler start failed: {e}")
+        _hstep("APScheduler", False, str(e))
+
     # 初始化 Redis 缓存
     logger.debug("[lifespan] step 5: init Redis cache...")
     try:

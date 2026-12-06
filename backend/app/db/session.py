@@ -8,6 +8,7 @@ JSONB 类型降级为通用 JSON，让 SQLite/MySQL 也能建表（生产用 Pos
 from collections.abc import AsyncGenerator
 
 import sqlalchemy
+from sqlalchemy import event
 from sqlalchemy.dialects import mysql as _mysql
 from sqlalchemy.dialects import postgresql as _pg
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -26,12 +27,23 @@ is_mysql = _url.startswith("mysql")
 if is_sqlite or is_mysql:
     _pg.JSONB = sqlalchemy.JSON
 
+def install_sqlite_pragmas(async_engine) -> None:
+    """SQLite 默认不执行外键约束，显式开启后才能让 ondelete=CASCADE 生效。"""
+
+    @event.listens_for(async_engine.sync_engine, "connect")
+    def _set_sqlite_pragma(dbapi_connection, _):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+
 if is_sqlite:
     engine = create_async_engine(
         _url,
         echo=settings.db_echo,
         connect_args={"check_same_thread": False},
     )
+    install_sqlite_pragmas(engine)
 elif is_mysql:
     # MySQL: aiomysql 驱动，连接池配置
     # pool_recycle 避免 MySQL 8h 空闲断连（wait_timeout 默认 28800s）

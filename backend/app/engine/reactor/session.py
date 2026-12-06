@@ -68,6 +68,32 @@ def _paused_reason(reason: str) -> bool:
 
 _DISPATCH_TIMEOUT_SECONDS = 120
 _MESSAGES_MAX_LEN = 60
+# 单轮消息体 token 估算上限。条数上限之外再加一道 token 闸门：
+# 长 observation / 大工具输出会把 60 条撑爆模型窗口。
+_MESSAGES_MAX_TOKENS = 48_000
+
+
+def _estimate_tokens(text: str) -> int:
+    """CJK-aware 粗估 token：中文约 1 token/字，ASCII 约 4 字符/token。
+
+    旧实现统一 `len // 4` 会把中文低估 2–4 倍，导致 48k 闸门在
+    PulseStudio 的中文 prompt/口播稿场景里形同虚设。
+    """
+    if not text:
+        return 0
+    cjk = 0
+    for ch in text:
+        code = ord(ch)
+        if (
+            0x4E00 <= code <= 0x9FFF  # CJK Unified Ideographs
+            or 0x3400 <= code <= 0x4DBF  # CJK Extension A
+            or 0xF900 <= code <= 0xFAFF  # CJK Compatibility Ideographs
+        ):
+            cjk += 1
+    other = len(text) - cjk
+    return cjk + (other + 3) // 4
+
+
 # 仅保留给 deprecated 的 _route_system_prompt 回滚路径；主链路的静态分层
 # 目录不再按 40 条上限裁剪技能（L0 常驻 + L1 名单覆盖技能池全集）。
 _SKILL_CATALOG_MAX_TOOLS = 40
@@ -262,7 +288,10 @@ class ReactorSession:
             # 这里同步构造期生成的静态 system prompt（含分层技能目录），
             # 保证前缀跨轮稳定、LLM 缓存可命中（2026-11 起不再首轮路由）。
             try:
-                context_manager.set_system_prompt(self.system_prompt)
+                # 调用方（侧会话）可能已经预设了带主任务快照的 system prompt；
+                # 只有未设置时才用本 session 的默认提示词，避免覆盖快照背景。
+                if not context_manager.system_prompt:
+                    context_manager.set_system_prompt(self.system_prompt)
             except Exception:
                 pass
             messages = context_manager.for_prompt()
@@ -300,6 +329,16 @@ class ReactorSession:
         else:
             messages = self._build_initial_messages(user_intent, context)
             self._context_manager = None
+        # 本轮任务锚点：截断时若原始用户消息被丢掉，用 system 消息把它钉回来，
+        # 避免长视频/多步任务在 60 条之后忘记最初要做什么。续跑路径没有
+        # user_intent 时从 seed_messages 里取最后一条非 observation 的 user 消息。
+        self._task_anchor = (user_intent or "").strip()
+        if not self._task_anchor and seed_messages:
+            for _m in reversed(seed_messages):
+                _c = str(_m.get("content") or "")
+                if _m.get("role") == "user" and not _c.startswith(("[observation]", "[system]")):
+                    self._task_anchor = _c.strip()
+                    break
         self._run_context = context or {}
         # 会话级 cwd 绑定（对标 Codex 的 <cwd>）：从 run context 取绝对路径，
         # 供 file_read / file_write / file_edit / glob / grep / bash 解析相对路径。
@@ -2879,26 +2918,49 @@ class ReactorSession:
         self,
         messages: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        """Simple truncation: keep system + last N messages.
+        """Keep system messages + a token-bounded tail + this turn's task anchor.
 
-        WARNING: This is a lossy truncation — early messages (including critical
-        decisions) are dropped. A future improvement should use ContextCompactor
-        (LLM-based summarization) instead of brute-force truncation.
+        Lossy by design: early tool traces are dropped. The task anchor is
+        re-injected as a system message so a long ReAct run does not forget the
+        original user request. Full LLM compaction remains future work.
         """
-        if len(messages) <= _MESSAGES_MAX_LEN:
+        # 先剔除上一轮钉入的锚点，避免每次截断都再追加一条（无限累积会把
+        # 真实上下文挤出窗口）。重建时最多只保留一条新锚点。
+        anchor_msgs = [
+            m
+            for m in messages
+            if m.get("role") == "system"
+            and str(m.get("content") or "").startswith("[本轮任务锚点]")
+        ]
+        system_msgs = [
+            m
+            for m in messages
+            if m.get("role") == "system"
+            and not str(m.get("content") or "").startswith("[本轮任务锚点]")
+        ]
+        non_system = [m for m in messages if m.get("role") != "system"]
+        est_tokens = sum(_estimate_tokens(str(m.get("content") or "")) for m in non_system)
+        over_count = len(messages) > _MESSAGES_MAX_LEN
+        over_tokens = est_tokens > _MESSAGES_MAX_TOKENS
+        if not (over_count or over_tokens) and len(anchor_msgs) <= 1:
             return messages
 
-        dropped = len(messages) - _MESSAGES_MAX_LEN
-        logger.warning(
-            f"[reactor] context truncation: {len(messages)} messages > "
-            f"{_MESSAGES_MAX_LEN} limit, dropping {dropped} early messages. "
-            f"Consider enabling ContextCompactor for lossless compression."
-        )
+        anchor = str(getattr(self, "_task_anchor", "") or "").strip()
+        # Reserve one slot for the anchor message when it is not already in tail.
+        keep_slots = max(1, _MESSAGES_MAX_LEN - len(system_msgs) - (1 if anchor else 0))
 
-        system_msgs = [m for m in messages if m.get("role") == "system"]
-        non_system = [m for m in messages if m.get("role") != "system"]
-        keep = _MESSAGES_MAX_LEN - len(system_msgs)
-        tail = non_system[-keep:]
+        # Build the tail from newest to oldest under both count and token caps.
+        tail_rev: list[dict[str, Any]] = []
+        used_tokens = 0
+        for msg in reversed(non_system):
+            if len(tail_rev) >= keep_slots:
+                break
+            msg_tokens = _estimate_tokens(str(msg.get("content") or ""))
+            if tail_rev and used_tokens + msg_tokens > _MESSAGES_MAX_TOKENS:
+                break
+            tail_rev.append(msg)
+            used_tokens += msg_tokens
+        tail = list(reversed(tail_rev))
 
         # Protect assistant-observation pairing: if the first kept message
         # is an observation (role=user, starts with [observation]) without
@@ -2911,7 +2973,27 @@ class ReactorSession:
             logger.warning("[reactor] truncation would orphan observation, dropping it")
             tail = tail[1:]
 
-        return system_msgs + tail
+        tail_has_anchor = bool(anchor) and any(
+            anchor in str(m.get("content") or "") for m in tail
+        )
+        result = list(system_msgs)
+        if anchor and not tail_has_anchor:
+            # Cap the anchor so a giant guidance/work-context blob cannot
+            # immediately re-blow the budget the truncation just reclaimed.
+            result.append({"role": "system", "content": f"[本轮任务锚点]\n{anchor[:4000]}"})
+        result.extend(tail)
+
+        dropped = len(non_system) - len(tail)
+        reasons = []
+        if over_count:
+            reasons.append(f"count={len(messages)}>{_MESSAGES_MAX_LEN}")
+        if over_tokens:
+            reasons.append(f"tokens≈{est_tokens}>{_MESSAGES_MAX_TOKENS}")
+        logger.warning(
+            f"[reactor] context truncation ({', '.join(reasons)}): "
+            f"dropped {dropped} non-system messages, pinned_anchor={bool(anchor)}"
+        )
+        return result
 
     @staticmethod
     def _extract_output_from_messages(messages: list[dict[str, Any]]) -> dict[str, Any]:

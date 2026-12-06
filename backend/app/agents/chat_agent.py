@@ -447,7 +447,25 @@ class ChatAgent:
                         if _legacy_cd and isinstance(_legacy_cd, dict):
                             _cm.world_state.card_draft.update(_legacy_cd)
 
-                    all_messages = await chat_session.list_messages(session_id, limit=200)
+                    # 摘要游标（2026-12-06）：摘要已经覆盖的旧消息不再重复注入，
+                    # 只加载 summarized_until_id 之后的消息。旧摘要没有游标时
+                    # 退回全量加载（安全降级，仅多花 token，不丢上下文）。
+                    summary_meta: dict[str, Any] | None = None
+                    try:
+                        summary_meta = await chat_session.get_session_summary_meta(
+                            session_id, db=db
+                        )
+                    except Exception as _meta_err:
+                        logger.debug(
+                            f"[ChatAgent] summary meta load skipped: {_meta_err}"
+                        )
+                    _summary_cursor = (summary_meta or {}).get("summarized_until_id")
+                    if isinstance(_summary_cursor, str) and _summary_cursor:
+                        all_messages = await chat_session.list_messages(
+                            session_id, limit=200, after_id=_summary_cursor
+                        )
+                    else:
+                        all_messages = await chat_session.list_messages(session_id, limit=200)
                     summary_text = await chat_session.get_session_summary(session_id)
 
                     if summary_text:
@@ -460,6 +478,33 @@ class ChatAgent:
                             _cm.history.add_user_message(m["content"])
                         elif m["role"] == "assistant":
                             _cm.history.add_assistant_message(m["content"])
+
+                    # 上一轮紧凑工具轨迹：只注入最近 5 步/每步 4 个调用，
+                    # 让模型知道上轮调过什么、成败如何，避免重复试探失败命令。
+                    # 只看“最近一条 assistant 消息”：若它没有服务端 trace，
+                    # 不再回退到更早轮次，避免把过期轨迹当成上一轮注入。
+                    _prev_trace = None
+                    for _m in reversed(all_messages):
+                        if _m.get("role") != "assistant":
+                            continue
+                        _meta = _m.get("agent_meta")
+                        if isinstance(_meta, dict):
+                            _prev_trace = _meta.get("_server_trace")
+                        break
+                    if isinstance(_prev_trace, list):
+                        _trace_lines = ["[上一轮工具轨迹]"]
+                        for _step in _prev_trace[-5:]:
+                            if not isinstance(_step, dict):
+                                continue
+                            for _call in (_step.get("tool_calls") or [])[-4:]:
+                                if not isinstance(_call, dict):
+                                    continue
+                                _trace_lines.append(
+                                    f"- {_call.get('name', '')} ok={_call.get('ok')}: "
+                                    f"{_call.get('summary', '')}"
+                                )
+                        if len(_trace_lines) > 1:
+                            _cm.history.add_system_message("\n".join(_trace_lines))
 
                     _side_system_prompt = session.system_prompt
                     if _is_side and _side_snapshot:

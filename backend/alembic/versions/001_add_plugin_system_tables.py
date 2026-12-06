@@ -131,7 +131,18 @@ def upgrade() -> None:
             sa.ForeignKey('plugins.id', ondelete='CASCADE'),
             nullable=False,
         ),
-        sa.Column('config_json', sa.JSON(), nullable=False, server_default='{}'),
+        # MySQL 8.0 不允许 JSON 列用字符串字面量默认值，需用表达式默认；
+        # PostgreSQL/SQLite 保持 '{}'。
+        sa.Column(
+            'config_json',
+            sa.JSON(),
+            nullable=False,
+            server_default=(
+                sa.text('(JSON_OBJECT())')
+                if op.get_bind().dialect.name == 'mysql'
+                else '{}'
+            ),
+        ),
         sa.Column('encrypted_fields', sa.JSON(), nullable=True),
         sa.Column('is_enabled', sa.Boolean(), nullable=False, server_default='1'),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now()),

@@ -6,7 +6,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ChatMessage, ChatSession, User
@@ -171,7 +171,7 @@ async def mark_clarification_resolved(session_id: str) -> int:
                 ChatMessage.session_id == session_id,
                 ChatMessage.role == "assistant",
             )
-            .order_by(ChatMessage.created_at)
+            .order_by(ChatMessage.created_at, ChatMessage.id)
         )
         result = await db.scalars(stmt)
         count = 0
@@ -242,7 +242,7 @@ async def _mark_cut_plan_resolved_on(
             ChatMessage.session_id == session_id,
             ChatMessage.role == "assistant",
         )
-        .order_by(desc(ChatMessage.created_at))
+        .order_by(desc(ChatMessage.created_at), desc(ChatMessage.id))
     )
     result = await db.scalars(stmt)
     for msg in result.all():
@@ -340,7 +340,7 @@ async def _mark_awaiting_status_resolved_on(
             ChatMessage.session_id == session_id,
             ChatMessage.role == "assistant",
         )
-        .order_by(desc(ChatMessage.created_at))
+        .order_by(desc(ChatMessage.created_at), desc(ChatMessage.id))
     )
     result = await db.scalars(stmt)
     for msg in result.all():
@@ -365,14 +365,42 @@ async def _mark_awaiting_status_resolved_on(
     return 0
 
 
-async def list_messages(session_id: str, limit: int = 200) -> list[dict[str, Any]]:
+async def list_messages(
+    session_id: str,
+    limit: int = 200,
+    after_id: str | None = None,
+    role: str | None = None,
+    include_system: bool = False,
+    latest: bool = True,
+) -> list[dict[str, Any]]:
+    """取会话消息，默认返回**最近** limit 条（按时间正序输出）。
+
+    2026-12-06 修复：旧实现升序 + limit 拿到的是最早 N 条，长会话会丢掉
+    最近上下文。这里改为倒序取最新 N 条再反转，并用 id 做同秒 tie-break
+    （ULID 字典序 = 时间序）。
+
+    after_id：只取该消息 id 之后的消息（摘要游标）。
+    role：只取指定角色；include_system=False 时默认排除 system 注入行。
+    latest=True：返回最近 limit 条（按时间正序输出），用于对话历史。
+    latest=False：返回游标之后最早的 limit 条（按时间正序），用于增量摘要。
+    """
     async with AsyncSessionLocal() as db:
-        stmt = (
-            select(ChatMessage)
-            .where(ChatMessage.session_id == session_id)
-            .order_by(ChatMessage.created_at)
-            .limit(limit)
-        )
+        stmt = select(ChatMessage).where(ChatMessage.session_id == session_id)
+        if role:
+            stmt = stmt.where(ChatMessage.role == role)
+        elif not include_system:
+            stmt = stmt.where(ChatMessage.role != "system")
+        if after_id:
+            stmt = stmt.where(ChatMessage.id > after_id)
+        if latest:
+            stmt = stmt.order_by(
+                desc(ChatMessage.created_at), desc(ChatMessage.id)
+            ).limit(limit)
+            result = await db.scalars(stmt)
+            messages = [_message_to_dict(m) for m in result.all()]
+            messages.reverse()
+            return messages
+        stmt = stmt.order_by(ChatMessage.created_at, ChatMessage.id).limit(limit)
         result = await db.scalars(stmt)
         return [_message_to_dict(m) for m in result.all()]
 
@@ -386,7 +414,7 @@ async def get_last_session_id(session_id: str) -> str | None:
                 ChatMessage.session_id == session_id,
                 ChatMessage.role == "assistant",
             )
-            .order_by(desc(ChatMessage.created_at))
+            .order_by(desc(ChatMessage.created_at), desc(ChatMessage.id))
             .limit(1)
         )
         message = await db.scalar(stmt)
@@ -409,7 +437,7 @@ async def get_recent_messages(
         stmt = (
             select(ChatMessage)
             .where(ChatMessage.session_id == session_id)
-            .order_by(desc(ChatMessage.created_at))
+            .order_by(desc(ChatMessage.created_at), desc(ChatMessage.id))
             .limit(limit)
             .offset(offset)
         )
@@ -473,14 +501,20 @@ _SUMMARY_META_KEY = "conversation_summary"
 
 
 async def count_messages(session_id: str) -> int:
-    """统计会话消息总数（不含 system/summary 消息）。"""
+    """统计会话消息总数（不含 system/summary 消息）。
+
+    2026-12-06：改用 SQL COUNT，避免把整段会话拉进内存再 len()。
+    """
     async with AsyncSessionLocal() as db:
-        stmt = select(ChatMessage).where(
-            ChatMessage.session_id == session_id,
-            ChatMessage.role.in_(["user", "assistant"]),
+        stmt = (
+            select(func.count())
+            .select_from(ChatMessage)
+            .where(
+                ChatMessage.session_id == session_id,
+                ChatMessage.role.in_(["user", "assistant"]),
+            )
         )
-        result = await db.scalars(stmt)
-        return len(result.all())
+        return int(await db.scalar(stmt) or 0)
 
 
 async def get_session_summary(session_id: str) -> str | None:
@@ -492,7 +526,7 @@ async def get_session_summary(session_id: str) -> str | None:
                 ChatMessage.session_id == session_id,
                 ChatMessage.role == _SUMMARY_ROLE,
             )
-            .order_by(desc(ChatMessage.created_at))
+            .order_by(desc(ChatMessage.created_at), desc(ChatMessage.id))
             .limit(1)
         )
         msg = await db.scalar(stmt)
@@ -501,22 +535,34 @@ async def get_session_summary(session_id: str) -> str | None:
     return None
 
 
-async def get_session_summary_meta(session_id: str) -> dict | None:
-    """取会话摘要的元数据（包含 summarized_count）。"""
-    async with AsyncSessionLocal() as db:
-        stmt = (
-            select(ChatMessage)
-            .where(
-                ChatMessage.session_id == session_id,
-                ChatMessage.role == _SUMMARY_ROLE,
-                ChatMessage.agent_meta[_SUMMARY_META_KEY].as_boolean().is_(True),
-            )
-            .order_by(desc(ChatMessage.created_at))
-            .limit(1)
+async def get_session_summary_meta(
+    session_id: str,
+    db: AsyncSession | None = None,
+) -> dict | None:
+    """取会话摘要的元数据（包含 summarized_count / summarized_until_id）。
+
+    db：请求路径传入自己的会话复用之；后台/脚本不传则自开短会话。
+    """
+    if db is not None:
+        return await _get_session_summary_meta_on(db, session_id)
+    async with AsyncSessionLocal() as own_db:
+        return await _get_session_summary_meta_on(own_db, session_id)
+
+
+async def _get_session_summary_meta_on(db: AsyncSession, session_id: str) -> dict | None:
+    stmt = (
+        select(ChatMessage)
+        .where(
+            ChatMessage.session_id == session_id,
+            ChatMessage.role == _SUMMARY_ROLE,
+            ChatMessage.agent_meta[_SUMMARY_META_KEY].as_boolean().is_(True),
         )
-        msg = await db.scalar(stmt)
-        if msg and msg.agent_meta:
-            return msg.agent_meta
+        .order_by(desc(ChatMessage.created_at), desc(ChatMessage.id))
+        .limit(1)
+    )
+    msg = await db.scalar(stmt)
+    if msg and msg.agent_meta:
+        return msg.agent_meta
     return None
 
 
@@ -524,8 +570,14 @@ async def save_session_summary(
     session_id: str,
     summary_text: str,
     summarized_count: int,
+    summarized_until_id: str | None = None,
 ) -> None:
-    """保存/更新会话摘要。summarized_count 记录本次摘要覆盖了多少条消息。"""
+    """保存/更新会话摘要。
+
+    summarized_count：本次摘要覆盖了多少条 user/assistant 消息。
+    summarized_until_id：摘要覆盖到的最后一条消息 id（ULID 游标）。
+    后续轮次只加载该 id 之后的消息，避免摘要与全量旧历史重复注入。
+    """
     async with AsyncSessionLocal() as db:
         existing_stmt = (
             select(ChatMessage)
@@ -534,7 +586,7 @@ async def save_session_summary(
                 ChatMessage.role == _SUMMARY_ROLE,
                 ChatMessage.agent_meta[_SUMMARY_META_KEY].as_boolean().is_(True),
             )
-            .order_by(desc(ChatMessage.created_at))
+            .order_by(desc(ChatMessage.created_at), desc(ChatMessage.id))
             .limit(1)
         )
         existing = await db.scalar(existing_stmt)
@@ -544,6 +596,7 @@ async def save_session_summary(
             existing.agent_meta = {
                 _SUMMARY_META_KEY: True,
                 "summarized_count": summarized_count,
+                "summarized_until_id": summarized_until_id or "",
                 "updated_at": datetime.now(UTC).isoformat(),
             }
         else:
@@ -554,6 +607,7 @@ async def save_session_summary(
                 agent_meta={
                     _SUMMARY_META_KEY: True,
                     "summarized_count": summarized_count,
+                    "summarized_until_id": summarized_until_id or "",
                 },
             )
             db.add(msg)

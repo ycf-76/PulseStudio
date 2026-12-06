@@ -524,14 +524,21 @@ class ChatMessage(Base):
     """Chat 消息（一条消息可选关联一个 workflow）。"""
 
     __tablename__ = "chat_messages"
-    __table_args__ = (Index("ix_chat_messages_session_id", "session_id"),)
+    __table_args__ = (
+        Index("ix_chat_messages_session_id", "session_id"),
+        # 会话历史按 (created_at, id) 倒序取最近 N 条；同秒写入用 id 稳定排序。
+        Index("ix_chat_messages_session_created", "session_id", "created_at", "id"),
+    )
 
     id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
     session_id: Mapped[str] = mapped_column(
         String(26), ForeignKey("chat_sessions.id", ondelete="CASCADE"), nullable=False
     )
     role: Mapped[str] = mapped_column(String(20), nullable=False)  # user / assistant / system
-    content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # MySQL 的 Text 上限 64KB，长文案/口播稿会写库失败；与 ChatFile 一致改用 LONGTEXT。
+    content: Mapped[str] = mapped_column(
+        Text().with_variant(LONGTEXT(), "mysql"), nullable=False, default=""
+    )
     # agent_meta 存 workflow_id / intent / workflow_status / steps 等，与 PRD v2 的
     # ChatMessage.agentMeta 对齐，工作流关系通过 agent_meta.workflow_id 间接建立。
     agent_meta: Mapped[dict | None] = mapped_column(JSONB, nullable=True)

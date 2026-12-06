@@ -6,6 +6,7 @@
 
 import os
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
@@ -104,15 +105,25 @@ async def main():
             db.add(s)
             await db.commit()
 
-            m1 = ChatMessage(session_id=s.id, role="user", content="你好")
-            m2 = ChatMessage(session_id=s.id, role="assistant", content="你好！")
+            # 显式错开 created_at：SQLite 的 CURRENT_TIMESTAMP 只有秒级精度，
+            # 同一事务写入的 user/assistant 会同秒，仅靠 id 无法保证插入顺序。
+            _now = datetime.now(UTC)
+            m1 = ChatMessage(
+                session_id=s.id, role="user", content="你好", created_at=_now
+            )
+            m2 = ChatMessage(
+                session_id=s.id,
+                role="assistant",
+                content="你好！",
+                created_at=_now + timedelta(seconds=1),
+            )
             db.add_all([m1, m2])
             await db.commit()
 
             stmt = (
                 select(ChatMessage)
                 .where(ChatMessage.session_id == s.id)
-                .order_by(ChatMessage.created_at)
+                .order_by(ChatMessage.created_at, ChatMessage.id)
             )
             result = await db.scalars(stmt)
             messages = result.all()
@@ -202,7 +213,6 @@ async def main():
     # === Test 7: session_updated_at_touch ===
     try:
         import time
-        from datetime import UTC, datetime
 
         async with sf() as db:
             s = ChatSession(user_id="u1", title="touch测试")

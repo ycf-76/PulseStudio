@@ -35,15 +35,30 @@ ENUMS = {
 }
 
 
+# PostgreSQL 用原生 ENUM/JSONB；MySQL/SQLite 降级为 VARCHAR/JSON。
+# 迁移脚本必须能在非 PG 方言上跑通，否则全新 MySQL 库无法 upgrade head。
+_USE_POSTGRES = True
+
+
 def _enum(name):
-    return postgresql.ENUM(*ENUMS[name], name=name, create_type=False)
+    if _USE_POSTGRES:
+        return postgresql.ENUM(*ENUMS[name], name=name, create_type=False)
+    return sa.Enum(*ENUMS[name], name=name, native_enum=False)
+
+
+def _jsonb():
+    return _jsonb() if _USE_POSTGRES else sa.JSON()
 
 
 def upgrade() -> None:
-    # Create all enum types
-    for name, values in ENUMS.items():
-        vals = ", ".join(f"'{v}'" for v in values)
-        op.execute(f"CREATE TYPE {name} AS ENUM ({vals})")
+    global _USE_POSTGRES
+    _USE_POSTGRES = op.get_bind().dialect.name == "postgresql"
+
+    # PostgreSQL 需要先建原生 ENUM 类型；其它方言用 native_enum=False。
+    if _USE_POSTGRES:
+        for name, values in ENUMS.items():
+            vals = ", ".join(f"'{v}'" for v in values)
+            op.execute(f"CREATE TYPE {name} AS ENUM ({vals})")
 
     # 1. users
     op.create_table(
@@ -100,8 +115,8 @@ def upgrade() -> None:
         sa.Column("node_type", _enum("node_type"), nullable=False),
         sa.Column("node_key", sa.String(64), nullable=False),
         sa.Column("status", _enum("node_status"), nullable=False, server_default="pending"),
-        sa.Column("input_data", postgresql.JSONB()),
-        sa.Column("output_data", postgresql.JSONB()),
+        sa.Column("input_data", _jsonb()),
+        sa.Column("output_data", _jsonb()),
         sa.Column("error_message", sa.Text()),
         sa.Column("crash_reason", sa.String(128)),
         sa.Column("recovery_attempts", sa.Integer(), nullable=False, server_default="0"),
@@ -130,8 +145,8 @@ def upgrade() -> None:
         sa.Column("id", sa.String(26), primary_key=True),
         sa.Column("node_id", sa.String(26), sa.ForeignKey("workflow_nodes.id", ondelete="CASCADE"), nullable=False),
         sa.Column("event_type", _enum("trace_event_type"), nullable=False),
-        sa.Column("event_payload", postgresql.JSONB()),
-        sa.Column("raw_data", postgresql.JSONB()),
+        sa.Column("event_payload", _jsonb()),
+        sa.Column("raw_data", _jsonb()),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
     )
     op.create_index("ix_agent_traces_node_created", "agent_traces", ["node_id", "created_at"])
@@ -143,9 +158,9 @@ def upgrade() -> None:
         sa.Column("workflow_id", sa.String(26), sa.ForeignKey("workflows.id", ondelete="CASCADE"), nullable=False),
         sa.Column("node_id", sa.String(26), sa.ForeignKey("workflow_nodes.id", ondelete="CASCADE"), nullable=False),
         sa.Column("review_type", _enum("review_type"), nullable=False),
-        sa.Column("payload", postgresql.JSONB()),
+        sa.Column("payload", _jsonb()),
         sa.Column("status", _enum("review_status"), nullable=False, server_default="pending"),
-        sa.Column("user_decision", postgresql.JSONB()),
+        sa.Column("user_decision", _jsonb()),
         sa.Column("decided_at", sa.DateTime(timezone=True)),
         sa.Column("expires_at", sa.DateTime(timezone=True)),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
@@ -160,8 +175,8 @@ def upgrade() -> None:
         sa.Column("severity", _enum("suggestion_severity"), nullable=False),
         sa.Column("suggestion_type", _enum("suggestion_type"), nullable=False),
         sa.Column("message", sa.Text(), nullable=False),
-        sa.Column("trace", postgresql.JSONB()),
-        sa.Column("proposed_action", postgresql.JSONB()),
+        sa.Column("trace", _jsonb()),
+        sa.Column("proposed_action", _jsonb()),
         sa.Column("status", _enum("suggestion_status"), nullable=False, server_default="pending"),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.Column("resolved_at", sa.DateTime(timezone=True)),

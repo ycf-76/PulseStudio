@@ -19,6 +19,13 @@ depends_on = None
 
 
 def upgrade() -> None:
+    insp = sa.inspect(op.get_bind())
+    if "published_content_performance" not in insp.get_table_names():
+        return
+    if "local_video_path" in {
+        c["name"] for c in insp.get_columns("published_content_performance")
+    }:
+        return
     op.add_column(
         "published_content_performance",
         sa.Column("local_video_path", sa.String(length=1024), nullable=True),
@@ -26,4 +33,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    insp = sa.inspect(op.get_bind())
+    if "published_content_performance" not in insp.get_table_names():
+        return
+    if "local_video_path" not in {
+        c["name"] for c in insp.get_columns("published_content_performance")
+    }:
+        return
     op.drop_column("published_content_performance", "local_video_path")

@@ -40,7 +40,8 @@ def upgrade() -> None:
         sa.Column('icon', sa.String(10), server_default='⚙️', comment='图标emoji'),
         sa.Column('category', sa.String(50), server_default='custom', comment='分类'),
         sa.Column('version', sa.Integer(), server_default='1', comment='版本号'),
-        sa.Column('user_id', sa.String(50), nullable=False, index=True, comment='创建者ID'),
+        # 下面有显式 op.create_index；这里不能再 index=True，否则同一索引建两次。
+        sa.Column('user_id', sa.String(50), nullable=False, comment='创建者ID'),
         
         # 工作流图定义（JSON）
         sa.Column(
@@ -204,30 +205,33 @@ def upgrade() -> None:
         ]
     }
     
-    op.execute("""
-        INSERT INTO workflow_definitions (
-            id, name, description, icon, category, version,
-            user_id, graph_definition, status, is_builtin,
-            usage_count, success_count, created_at, updated_at
-        ) VALUES (
-            'default-full-workflow',
-            '🎯 完整创作流程（默认）',
-            '标准的AI内容创作全流程：搜索→分析→文案→图片规划→生图→审核→合规→终审→发布',
-            '🎯',
-            'builtin',
-            1,
-            'system',
-            :graph_def,
-            'active',
-            1,
-            0,
-            0,
-            CURRENT_TIMESTAMP,
-            CURRENT_TIMESTAMP
-        )
-    """, {
-        'graph_def': sa.text("'{}'".format(str(default_graph_definition).replace("'", "\"")))
-    })
+    # op.execute 不接受 bind 参数；用 connection.execute + JSON bindparam，
+    # 让 SQLAlchemy 按方言序列化 graph_definition（MySQL/PG/SQLite 通用）。
+    op.get_bind().execute(
+        sa.text("""
+            INSERT INTO workflow_definitions (
+                id, name, description, icon, category, version,
+                user_id, graph_definition, status, is_builtin,
+                usage_count, success_count, created_at, updated_at
+            ) VALUES (
+                'default-full-workflow',
+                '🎯 完整创作流程（默认）',
+                '标准的AI内容创作全流程：搜索→分析→文案→图片规划→生图→审核→合规→终审→发布',
+                '🎯',
+                'builtin',
+                1,
+                'system',
+                :graph_def,
+                'active',
+                1,
+                0,
+                0,
+                CURRENT_TIMESTAMP,
+                CURRENT_TIMESTAMP
+            )
+        """).bindparams(sa.bindparam("graph_def", type_=sa.JSON())),
+        {"graph_def": default_graph_definition},
+    )
     
     print("✅ 已插入默认工作流模板")
     

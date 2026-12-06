@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
@@ -324,6 +325,112 @@ class AgentChatRequest(BaseModel):
     )
 
 
+async def _run_with_session_lock(session_id: str | None, fn):
+    """同一 session 同时只跑一个回合；拿不到锁返回 409。
+
+    不用 FastAPI yield 依赖：依赖若也声明 AgentChatRequest，会与端点
+    参数一起被当作第二个 body 字段，破坏现有请求体。这里用端点包装器，
+    锁覆盖整个实现（含摘要、agent 执行、消息落库）。
+    """
+    if not session_id:
+        return await fn()
+    from app.services.session_lock import SessionTurnLock
+
+    lock = SessionTurnLock(session_id)
+    if not await lock.acquire():
+        raise HTTPException(
+            status_code=409, detail="会话正在处理中，请等待上一轮完成"
+        )
+    try:
+        return await fn()
+    finally:
+        await lock.release()
+
+
+async def _acquire_session_turn_lock(session_id: str, timeout: float = 60.0):
+    """后台续跑用：等待会话锁最多 timeout 秒；拿不到返回 None。"""
+    from app.services.session_lock import SessionTurnLock
+
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        lock = SessionTurnLock(session_id)
+        if await lock.acquire():
+            return lock
+        if time.monotonic() >= deadline:
+            return None
+        await asyncio.sleep(0.5)
+
+
+async def _run_locked_background(
+    session_id: str,
+    turn_id: str | None,
+    fn,
+    timeout: float = 60.0,
+) -> None:
+    """在后台协程内部持有会话锁，直到续跑和消息落库结束。
+
+    此前的 `_serialize_resume_by_state` 只是 FastAPI yield 依赖，HTTP 响应
+    发出就释放；真正的 `session.run` 还在后台跑，锁必须下沉到这里。
+    """
+    lock = await _acquire_session_turn_lock(session_id, timeout=timeout)
+    if lock is None:
+        logger.warning("[chat_agent] resume skipped: session %s is busy", session_id)
+        try:
+            await sse_bus.publish(
+                session_id,
+                "workflow_error",
+                {
+                    "workflow_id": session_id,
+                    "error": "会话正在处理中，续跑未启动",
+                    "detail": "another turn is still running",
+                },
+                turn_id=turn_id,
+            )
+        except Exception:
+            pass
+        return
+    try:
+        await fn()
+    finally:
+        await lock.release()
+
+
+def _compact_turn_trace(output_data: dict | None) -> list[dict]:
+    """把一轮的 ReAct steps 压成可落库的紧凑轨迹。
+
+    只保留工具名/成败/短摘要，不存原始 observation；上限 20 步 × 8 调用，
+    避免 agent_meta 被长工具输出撑爆。
+    """
+    if not isinstance(output_data, dict):
+        return []
+    steps = output_data.get("_steps") or output_data.get("steps")
+    if not isinstance(steps, list):
+        return []
+    trace: list[dict] = []
+    for step in steps[-20:]:
+        if not isinstance(step, dict):
+            continue
+        calls: list[dict] = []
+        for call in (step.get("tool_calls") or [])[-8:]:
+            if not isinstance(call, dict):
+                continue
+            calls.append(
+                {
+                    "name": str(call.get("name") or "")[:64],
+                    "ok": bool(call.get("ok", True)),
+                    "summary": str(call.get("summary") or "")[:160],
+                }
+            )
+        if calls:
+            trace.append(
+                {
+                    "iteration": step.get("iteration"),
+                    "tool_calls": calls,
+                }
+            )
+    return trace
+
+
 _trigger_words_cache: dict[str, str] | None = None
 
 
@@ -597,11 +704,24 @@ async def _try_local_file_search(
     }
 
 
+_SUMMARY_CHUNK_LIMIT = 100
+
+
 async def _generate_session_summary(
     session_id: str,
     recent_limit: int = 2,
-) -> str | None:
-    """用 LLM 将旧消息压缩为摘要，保留最近 recent_limit 条不参与摘要。"""
+) -> tuple[str, str, int] | None:
+    """增量生成会话摘要：从上次游标之后最早的消息开始，合并旧摘要。
+
+    返回 (summary_text, summarized_until_id, summarized_count)。
+    - until_id：本次摘要覆盖到的最后一条消息 id；
+    - summarized_count：累计已摘要的 user/assistant 条数（用于下次触发判断）。
+
+    为什么不用“最近 200 条”：长会话（>200 条）里最近 200 条并不包含早期
+    核心需求；若把游标直接推到窗口末尾，0..N-201 的消息会永久丢失。这里
+    每次只吃游标之后最早的 100 条，并把旧摘要一起交给 LLM 合并，逐轮把
+    积压的历史摘要完。
+    """
     from app.engine.governance.llm_circuit import get_llm_circuit
     from app.services import chat_session as _cs
 
@@ -610,8 +730,22 @@ async def _generate_session_summary(
         return None
 
     try:
-        all_messages = await _cs.list_messages(session_id, limit=200)
-        user_assistant_msgs = [m for m in all_messages if m["role"] in ("user", "assistant")]
+        prev_summary = await _cs.get_session_summary(session_id)
+        prev_meta = await _cs.get_session_summary_meta(session_id)
+        prev_cursor = (prev_meta or {}).get("summarized_until_id") or ""
+        prev_count = int((prev_meta or {}).get("summarized_count", 0) or 0)
+        # 旧摘要没有游标时，summarized_count 不可信（旧逻辑覆盖范围与实际不符），
+        # 从最早消息重新增量摘要，避免永久跳过中间历史。
+        if not prev_cursor:
+            prev_count = 0
+
+        chunk = await _cs.list_messages(
+            session_id,
+            limit=_SUMMARY_CHUNK_LIMIT,
+            after_id=prev_cursor or None,
+            latest=False,
+        )
+        user_assistant_msgs = [m for m in chunk if m["role"] in ("user", "assistant")]
 
         if len(user_assistant_msgs) <= recent_limit:
             return None
@@ -638,6 +772,15 @@ async def _generate_session_summary(
             "不要丢失任何重要信息，但可以省略过程细节。\n"
             "摘要长度控制在 300-500 字。"
         )
+        user_content = f"对话历史：\n{history_text}"
+        if prev_summary:
+            summary_prompt = (
+                "请把【已有摘要】和【新增对话】合并成一份简洁但完整的摘要。"
+                "必须保留已有摘要中的用户核心需求、关键决策和偏好，并补充新增对话里的"
+                "修改指令、产出与反馈。不要丢失任何重要信息，可以省略过程细节。"
+                "摘要长度控制在 300-500 字。"
+            )
+            user_content = f"【已有摘要】\n{prev_summary}\n\n【新增对话】\n{history_text}"
 
         from app.agents.registry import AgentRegistry
 
@@ -655,14 +798,15 @@ async def _generate_session_summary(
         result = await _llm.chat(
             [
                 {"role": "system", "content": summary_prompt},
-                {"role": "user", "content": f"对话历史：\n{history_text}"},
+                {"role": "user", "content": user_content},
             ],
             response_format=None,
         )
 
         summary = result.get("content", "").strip()
         if summary and len(summary) >= 20:
-            return summary
+            until_id = old_msgs[-1]["id"]
+            return summary, until_id, prev_count + len(old_msgs)
 
     except Exception as e:
         logger.warning(f"[chat_agent] session summary generation failed: {e}")
@@ -675,6 +819,17 @@ async def agent_chat(
     request: AgentChatRequest,
     user_id: str = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+) -> dict:
+    return await _run_with_session_lock(
+        request.session_id,
+        lambda: _agent_chat_impl(request, user_id, db),
+    )
+
+
+async def _agent_chat_impl(
+    request: AgentChatRequest,
+    user_id: str,
+    db: AsyncSession,
 ) -> dict:
     # 1. 获取或创建 Session
     if request.session_id:
@@ -862,13 +1017,18 @@ async def agent_chat(
 
     # 5. 会话摘要（长对话压缩）
     # 逻辑：达到阈值 → 生成摘要 → 记录已摘要数 → 等新增消息再次达到阈值才重新生成
-    _session_summary_text: str | None = None
     try:
         _SUMMARY_THRESHOLD = 8
         _RECENT_LIMIT = 4
         _total_msg_count = await chat_session.count_messages(session_id)
         _summary_meta = await chat_session.get_session_summary_meta(session_id)
-        _last_summarized_count = (_summary_meta or {}).get("summarized_count", 0) or 0
+        # 旧摘要没有游标时 summarized_count 不可信，按 0 处理以触发重新摘要。
+        _has_summary_cursor = bool((_summary_meta or {}).get("summarized_until_id"))
+        _last_summarized_count = (
+            ((_summary_meta or {}).get("summarized_count", 0) or 0)
+            if _has_summary_cursor
+            else 0
+        )
         _new_msgs_since_summary = _total_msg_count - _last_summarized_count
 
         logger.info(
@@ -881,7 +1041,7 @@ async def agent_chat(
                     session_id,
                     "decision_made",
                     {
-                        "decision": f"正在更新对话摘要…",
+                        "decision": "正在更新对话摘要…",
                         "iteration": 0,
                     },
                     turn_id=_turn_id,
@@ -890,34 +1050,31 @@ async def agent_chat(
                 logger.warning(f"[chat_agent] SSE publish failed: {_sse_err}")
             _new_summary = await _generate_session_summary(session_id, recent_limit=_RECENT_LIMIT)
             if _new_summary:
+                _summary_text, _summary_until_id, _new_summarized_count = _new_summary
                 await chat_session.save_session_summary(
                     session_id,
-                    _new_summary,
-                    summarized_count=_total_msg_count - _RECENT_LIMIT,
+                    _summary_text,
+                    summarized_count=_new_summarized_count,
+                    summarized_until_id=_summary_until_id,
                 )
-                _session_summary_text = _new_summary
                 logger.info(
-                    f"[chat_agent] summary updated, {len(_new_summary)} chars, summarized_count={_total_msg_count - _RECENT_LIMIT}"
+                    f"[chat_agent] summary updated, {len(_summary_text)} chars, "
+                    f"summarized_count={_new_summarized_count}, "
+                    f"until_id={_summary_until_id}"
                 )
             else:
-                logger.warning(
-                    "[chat_agent] _generate_session_summary returned None, fallback to cached"
-                )
-                _cached_summary = await chat_session.get_session_summary(session_id)
-                if _cached_summary:
-                    _session_summary_text = _cached_summary
+                logger.warning("[chat_agent] _generate_session_summary returned None")
         else:
-            _session_summary_text = await chat_session.get_session_summary(session_id)
             logger.info(
-                f"[chat_agent] new msgs ({_new_msgs_since_summary}) <= threshold ({_SUMMARY_THRESHOLD}), use cached summary"
+                f"[chat_agent] new msgs ({_new_msgs_since_summary}) <= threshold ({_SUMMARY_THRESHOLD}), keep cached summary"
             )
     except Exception as _summary_err:
         logger.warning(f"[chat_agent] summary block error: {_summary_err}")
 
     # 6. 直接走 ReAct Loop — LLM 自己选工具、自己执行、自己观察
+    # 摘要由 ChatAgent._agentic_loop 作为唯一 system 消息注入（2026-12-06）。
+    # 此前这里再拼一次 extra_system_prompt，导致同一份摘要进 prompt 两遍。
     _extra_prompt: str | None = None
-    if _session_summary_text:
-        _extra_prompt = f"[早期对话摘要]\n{_session_summary_text}\n[摘要结束]"
 
     if request.model_settings:
         _wx_target = (request.model_settings or {}).get("wechat_target_user_id", "")
@@ -1332,6 +1489,11 @@ async def agent_chat(
             _artifacts["asset_ids"] = _asset_ids
         if _artifacts:
             agent_meta["artifacts"] = _artifacts
+    _trace = _compact_turn_trace(output_data if isinstance(output_data, dict) else None)
+    if _trace:
+        # 下划线前缀 = 服务端保留字段；公开的 POST /messages 会剥掉它，
+        # 防止客户端伪造工具轨迹在下一轮升级成 system 指令。
+        agent_meta["_server_trace"] = _trace
     if _empty_output_fallback:
         agent_meta["empty_output_fallback"] = True
     await chat_session.add_message(session_id, "assistant", humanized_message, agent_meta)
@@ -1585,7 +1747,13 @@ async def confirm_action(
         except Exception:
             pass
 
-    _bg_task = _spawn_background(_run_resume_background())
+    _bg_task = _spawn_background(
+        _run_locked_background(
+            request.session_id,
+            getattr(request, "turn_id", None),
+            _run_resume_background,
+        )
+    )
 
     # 落库：批准即标 resolved=confirmed，续跑等待期间刷新/重进不再弹旧确认卡
     try:
@@ -1989,7 +2157,13 @@ async def confirm_guardian_action(
         except Exception:
             pass
 
-    _bg_task = _spawn_background(_run_guardian_resume_background())
+    _bg_task = _spawn_background(
+        _run_locked_background(
+            request.session_id,
+            getattr(request, "turn_id", None),
+            _run_guardian_resume_background,
+        )
+    )
 
     # 落库：批准即标 resolved=confirmed，续跑等待期间刷新/重进不再弹旧批准卡
     try:
@@ -2359,7 +2533,13 @@ async def clarify_action(
             except Exception:
                 pass
 
-        _bg_task = _spawn_background(_run_clarify_resume_background())
+        _bg_task = _spawn_background(
+            _run_locked_background(
+                request.session_id,
+                getattr(request, "turn_id", None),
+                _run_clarify_resume_background,
+            )
+        )
 
         def _on_clarify_done(t: asyncio.Task) -> None:
             if t.cancelled():
@@ -2616,7 +2796,13 @@ async def confirm_storyboard_action(
             _sb_logger.warning(
                 "[confirm-storyboard] failed to persist confirm state", exc_info=True
             )
-        _bg_task = _spawn_background(_run_refine_in_background())
+        _bg_task = _spawn_background(
+            _run_locked_background(
+                request.session_id,
+                getattr(request, "turn_id", None),
+                _run_refine_in_background,
+            )
+        )
 
         def _on_storyboard_done(t: asyncio.Task) -> None:
             if t.cancelled():
@@ -2855,7 +3041,13 @@ async def confirm_cut_plan_action(
 
         import asyncio
 
-        _bg_task = _spawn_background(_run_replay_in_background())
+        _bg_task = _spawn_background(
+            _run_locked_background(
+                request.session_id,
+                getattr(request, "turn_id", None),
+                _run_replay_in_background,
+            )
+        )
 
         def _on_cut_plan_done(t: asyncio.Task) -> None:
             if t.cancelled():
