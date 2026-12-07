@@ -20,6 +20,10 @@
   <img src="https://img.shields.io/badge/Vue-3.x-42B883?style=flat-square&logo=vue.js&logoColor=white" alt="Vue 3">
 </p>
 
+<p align="center">
+  <img src="assets/readme/poster.jpg" width="100%" alt="PulseStudio: From a sentence to a creation · Pulse understands you">
+</p>
+
 ## 🎬 30 seconds, see it work
 
 <p align="center">
@@ -46,49 +50,37 @@ Think of it as an operations partner that remembers your account: it knows which
 <table>
   <tr>
     <td width="50%" valign="top">
-      <strong>🔥 Trending Topic Pool</strong>
-
-      <sub>Multi-platform trend aggregation, deduplication, and value scoring with water-level inventory management.</sub>
-
+      <strong>🔥 Trending Topic Pool</strong><br>
+      <sub>Multi-platform trend aggregation, deduplication, and value scoring with water-level inventory management.</sub><br>
       <img src="assets/readme/features/pool.png" width="100%" alt="Trending Topic Pool">
     </td>
     <td width="50%" valign="top">
-      <strong>🎬 Collection & Creation</strong>
-
-      <sub>Collect viral notes, parse their copy into cards, and preview the rendered result in real time.</sub>
-
+      <strong>🎬 Collection & Creation</strong><br>
+      <sub>Collect viral notes, parse their copy into cards, and preview the rendered result in real time.</sub><br>
       <img src="assets/readme/features/collect.png" width="100%" alt="Collection & Creation workbench">
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong>💬 Primary Conversational Agent</strong>
-
-      <sub>Topic selection, creation, review, and publishing in one conversation, with sub-agent execution visible end to end.</sub>
-
+      <strong>💬 Primary Conversational Agent</strong><br>
+      <sub>Topic selection, creation, review, and publishing in one conversation, with sub-agent execution visible end to end.</sub><br>
       <img src="assets/readme/features/chat.png" width="100%" alt="Primary conversational agent">
     </td>
     <td width="50%" valign="top">
-      <strong>🎞️ AI Talking-Head Editing</strong>
-
-      <sub>Overlays and effects layered on the original full-frame footage, with direct export.</sub>
-
+      <strong>🎞️ AI Talking-Head Editing</strong><br>
+      <sub>Overlays and effects layered on the original full-frame footage, with direct export.</sub><br>
       <img src="assets/readme/features/clip.png" width="100%" alt="AI talking-head editing">
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong>📚 My Library</strong>
-
-      <sub>Photo-text, video, and audio works managed in one place, archived in one click.</sub>
-
+      <strong>📚 My Library</strong><br>
+      <sub>Photo-text, video, and audio works managed in one place, archived in one click.</sub><br>
       <img src="assets/readme/features/library.png" width="100%" alt="My Library">
     </td>
     <td width="50%" valign="top">
-      <strong>🚦 Publishing Management</strong>
-
-      <sub>Multi-platform publishing channels, three review gates plus human confirmation.</sub>
-
+      <strong>🚦 Publishing Management</strong><br>
+      <sub>Multi-platform publishing channels, three review gates plus human confirmation.</sub><br>
       <img src="assets/readme/features/publish.png" width="100%" alt="Publishing management">
     </td>
   </tr>

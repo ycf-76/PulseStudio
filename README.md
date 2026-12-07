@@ -20,6 +20,10 @@
   <img src="https://img.shields.io/badge/Vue-3.x-42B883?style=flat-square&logo=vue.js&logoColor=white" alt="Vue 3">
 </p>
 
+<p align="center">
+  <img src="assets/readme/poster.jpg" width="100%" alt="PulseStudio：From a sentence to a creation · Pulse 懂你">
+</p>
+
 ## 🎬 30 秒，看它怎么工作
 
 <p align="center">
@@ -46,49 +50,37 @@ PulseStudio 是一个面向内容创作者的开源 AI 运营工作台。它把�
 <table>
   <tr>
     <td width="50%" valign="top">
-      <strong>🔥 热点选题池</strong>
-
-      <sub>多平台热点聚合、去重与价值评分，按水位管理选题库存。</sub>
-
+      <strong>🔥 热点选题池</strong><br>
+      <sub>多平台热点聚合、去重与价值评分，按水位管理选题库存。</sub><br>
       <img src="assets/readme/features/pool.png" width="100%" alt="热点选题池">
     </td>
     <td width="50%" valign="top">
-      <strong>🎬 采集与创作</strong>
-
-      <sub>爆款笔记采集入库，卡片化解析原文案，手机端实时预览成图效果。</sub>
-
+      <strong>🎬 采集与创作</strong><br>
+      <sub>爆款笔记采集入库，卡片化解析原文案，手机端实时预览成图效果。</sub><br>
       <img src="assets/readme/features/collect.png" width="100%" alt="采集与创作工作台">
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong>💬 主对话智能体</strong>
-
-      <sub>一条对话完成选题、创作、审核与发布，子 Agent 执行透明可见。</sub>
-
+      <strong>💬 主对话智能体</strong><br>
+      <sub>一条对话完成选题、创作、审核与发布，子 Agent 执行透明可见。</sub><br>
       <img src="assets/readme/features/chat.png" width="100%" alt="主对话智能体">
     </td>
     <td width="50%" valign="top">
-      <strong>🎞️ AI 口播剪辑</strong>
-
-      <sub>在原片全屏基础上叠加素材与特效，成片可直接导出。</sub>
-
+      <strong>🎞️ AI 口播剪辑</strong><br>
+      <sub>在原片全屏基础上叠加素材与特效，成片可直接导出。</sub><br>
       <img src="assets/readme/features/clip.png" width="100%" alt="AI 口播剪辑">
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong>📚 我的空间</strong>
-
-      <sub>图文 / 视频 / 音频作品统一管理，一键归档。</sub>
-
+      <strong>📚 我的空间</strong><br>
+      <sub>图文 / 视频 / 音频作品统一管理，一键归档。</sub><br>
       <img src="assets/readme/features/library.png" width="100%" alt="我的空间作品库">
     </td>
     <td width="50%" valign="top">
-      <strong>🚦 发布管理</strong>
-
-      <sub>多平台发布通道，三级审核闸门 + 人工确认。</sub>
-
+      <strong>🚦 发布管理</strong><br>
+      <sub>多平台发布通道，三级审核闸门 + 人工确认。</sub><br>
       <img src="assets/readme/features/publish.png" width="100%" alt="发布管理">
     </td>
   </tr>
