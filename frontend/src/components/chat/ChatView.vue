@@ -240,6 +240,42 @@
               :class="{ 'rl-hero-title-accent': seg.accent }"
             >{{ seg.text }}</span>
           </h2>
+          <!-- 圣诞树：插画版（顶星 + 三层树冠 + 小表情 + 礼物堆），
+               立在问候语与「测试版」之间，与螃蟹头上的圣诞帽同处一个季节 -->
+          <svg class="rl-hero-tree" :class="{ 'is-pop': heroLogoPop }" viewBox="0 0 48 60" aria-hidden="true" focusable="false">
+            <!-- 顶星 -->
+            <path d="M24 1.5 L25.5 4.98 L29.23 5.3 L26.38 7.77 L27.23 11.45 L24 9.5 L20.77 11.45 L21.62 7.77 L18.77 5.3 L22.5 4.98 Z" fill="#F5C84B" stroke="#E2AC34" stroke-width="0.9" stroke-linejoin="round" />
+            <!-- 三层树冠：自下而上叠，上层压住下层的树尖，只露一道横向裙边，才有「一层层叠上去」的层次 -->
+            <path d="M22.9 41 Q24 39.5 25.1 41 L41 50.6 Q42.2 51.6 39 51.6 L9 51.6 Q5.8 51.6 7 50.6 Z" fill="#2F6C4F" stroke="#245A3F" stroke-width="0.9" stroke-linejoin="round" />
+            <path d="M22.9 27.1 Q24 25.6 25.1 27.1 L35.4 38.6 Q36.6 39.6 34.1 39.6 L13.9 39.6 Q11.4 39.6 12.6 38.6 Z" fill="#2F6C4F" stroke="#245A3F" stroke-width="0.9" stroke-linejoin="round" />
+            <path d="M23 13.9 Q24 12.4 25 13.9 L30.8 26.2 Q31.6 27.2 29.8 27.2 L18.2 27.2 Q16.4 27.2 17.2 26.2 Z" fill="#2F6C4F" stroke="#245A3F" stroke-width="0.9" stroke-linejoin="round" />
+            <!-- 挂饰：奶油点 / 暖红球 / 雪花 -->
+            <circle cx="25.8" cy="19.5" r="1.2" fill="#F8F2DA" />
+            <circle cx="20.8" cy="23.8" r="1.3" fill="#F8F2DA" />
+            <circle cx="31.6" cy="37.2" r="1.5" fill="#F8F2DA" />
+            <circle cx="16.6" cy="37.4" r="1.5" fill="#E4705A" />
+            <circle cx="33" cy="47" r="1.6" fill="#F8F2DA" />
+            <circle cx="13.5" cy="48" r="1.6" fill="#E4705A" />
+            <path d="M28.2 48.3 L31.4 48.3 M29 46.9 L30.6 49.7 M30.6 46.9 L29 49.7" fill="none" stroke="#F8F2DA" stroke-width="0.9" stroke-linecap="round" />
+            <!-- 表情：圆眼 + 小嘴，落在中层树冠最宽处 -->
+            <circle cx="21" cy="34" r="2.9" fill="#FFFFFF" stroke="#245A3F" stroke-width="0.7" />
+            <circle cx="27" cy="34" r="2.9" fill="#FFFFFF" stroke="#245A3F" stroke-width="0.7" />
+            <circle cx="21.4" cy="34.3" r="1.5" fill="#17211C" />
+            <circle cx="27.4" cy="34.3" r="1.5" fill="#17211C" />
+            <path d="M22.6 36.4 Q24.8 38.4 27 36.4" fill="none" stroke="#1C2B22" stroke-width="1.1" stroke-linecap="round" />
+            <!-- 树根与礼物堆：奶黄配红缎带，中间一只暖红盒压在最前 -->
+            <rect x="22.6" y="49.5" width="2.8" height="5.5" fill="#8A5A3D" />
+            <rect x="5.5" y="51.5" width="13" height="7" rx="1.2" fill="#F7E9A9" />
+            <rect x="10.5" y="51.5" width="2.2" height="7" fill="#E8705B" />
+            <circle cx="10.2" cy="50.8" r="1.7" fill="#E8705B" />
+            <circle cx="13" cy="50.8" r="1.7" fill="#E8705B" />
+            <rect x="29.6" y="51.8" width="11.9" height="6.7" rx="1.2" fill="#F7E9A9" />
+            <rect x="34.7" y="51.8" width="2.2" height="6.7" fill="#E8705B" />
+            <circle cx="34.4" cy="51.2" r="1.6" fill="#E8705B" />
+            <circle cx="37.2" cy="51.2" r="1.6" fill="#E8705B" />
+            <rect x="18.8" y="49.8" width="11.6" height="8.7" rx="1.2" fill="#E8705B" />
+            <rect x="23.4" y="49.8" width="2.2" height="8.7" fill="#F7E9A9" />
+          </svg>
           <span class="rl-hero-badge">测试版</span>
         </div>
         <!-- 能力标签：六大核心能力常驻可见，点开输入卡前就知道平台实力（内容 Tab 下不携带） -->
@@ -256,6 +292,7 @@
     <div v-if="pendingConfirm.req" class="rl-confirm-dock">
       <ChatGuardianConfirmCard
         v-if="pendingConfirm.req.kind === 'guardian'"
+        :key="`guardian-${pendingConfirm.req.id}`"
         :session-id="pendingConfirm.req.sessionId"
         :loop-state-path="pendingConfirm.req.loopStatePath"
         :tool-name="pendingConfirm.req.toolName"
@@ -268,6 +305,7 @@
       />
       <ChatConfirmCard
         v-else-if="pendingConfirm.req.kind === 'confirm'"
+        :key="`confirm-${pendingConfirm.req.id}`"
         :session-id="pendingConfirm.req.sessionId"
         :loop-state-path="pendingConfirm.req.loopStatePath"
         :prompt="pendingConfirm.req.cardProps.prompt"
@@ -278,6 +316,7 @@
       />
       <ChatClarificationCard
         v-else-if="pendingConfirm.req.kind === 'clarify'"
+        :key="`clarify-${pendingConfirm.req.id}`"
         :session-id="pendingConfirm.req.sessionId"
         :loop-state-path="pendingConfirm.req.loopStatePath"
         :batches="pendingConfirm.req.cardProps.batches"
@@ -290,6 +329,7 @@
       />
       <ChatStoryboardConfirmCard
         v-else-if="pendingConfirm.req.kind === 'storyboard'"
+        :key="`storyboard-${pendingConfirm.req.id}`"
         :session-id="pendingConfirm.req.sessionId"
         :loop-state-path="pendingConfirm.req.loopStatePath"
         :shots="pendingConfirm.req.cardProps.shots"
@@ -347,7 +387,7 @@
         现在挪进「输入卡座位」内部，用与卡片完全相同的几何框住它：
           卡片顶 = 座位 padding box 顶 → top:0
           卡片底 = 座位底 − 8px     → bottom:8px
-          卡片宽 = 座位宽 − 32px     → width:calc(100% - 32px) + max-width:680 + margin:auto
+          卡片宽 = 座位宽 − 32px     → width:calc(100% - 32px) + max-width:var(--rl-hero-composer-max-w) + margin:auto
         于是字标的矩形恒等于卡片矩形，无论卡片多高、窗口多大都对得上。
         层级 z-index:0 < 卡片 z-index:10，卡片又是 #ffffff 不透明白底，
         所以字被整块吃掉，一丝都不露。它仍然待在光晕图层里（和 .rl-hero-glow
@@ -776,7 +816,7 @@ import SideDigestMessageCell from './SideDigestMessageCell.vue'
 import { isSideDigestMessage } from './cell-types'
 import AssistantMessageCell from './AssistantMessageCell.vue'
 import { useActiveThoughtStream } from './thoughtStream'
-import { pendingConfirm, clearConfirmation, setConfirmViewSession } from './confirmRequest'
+import { pendingConfirm, clearConfirmation, clearConfirmationForSession, setConfirmViewSession } from './confirmRequest'
 import ChatGuardianConfirmCard from './ChatGuardianConfirmCard.vue'
 import ChatConfirmCard from './ChatConfirmCard.vue'
 import ChatClarificationCard from './ChatClarificationCard.vue'
@@ -1394,6 +1434,15 @@ async function resumeGuardianWithFeedback(feedback: string) {
     if (!res.ok) {
       const errBody = await res.text()
       console.error('[ChatView] resume with feedback failed:', res.status, errBody)
+      // 404/410/400 = loop_state 已过期/已被清理/类型不符：这张确认卡再点也不会成功。
+      // 必须清掉残留请求并把旧状态收尾，否则 isPaused 永久为真、每次发送都被吞掉（只能刷新）。
+      // 返回 false 让本次输入退化为新回合正常发出。
+      if (res.status === 400 || res.status === 404 || res.status === 410) {
+        clearConfirmation(req)
+        if (meta) meta.workflowStatus = 'completed'
+        stream.resetStreamState()
+        return false
+      }
       // 失败不吞文字：原样退回输入框，用户可以改点「批准执行」或重新组织语言
       if (meta) meta.workflowStatus = 'awaiting_guardian_confirmation'
       inputText.value = feedback
@@ -1930,6 +1979,10 @@ async function sendMessage() {
     // 用户中途切到别的会话时，不能顺手把别人的流式状态和回合状态清掉。
     r.resetStreamState()
     const sid = r.key === DRAFT_RUNTIME_KEY ? null : r.key
+    // 回合真正结束（非暂停，暂停态 resetStreamState 已被 pause-guard 拦下）：
+    // 清掉本会话可能残留的确认请求，否则 pendingConfirm.req 卡在 dock 里，
+    // isPaused 恒真 → 下一条消息点发送被暂停分支静默吞掉（只能刷新页面）。
+    clearConfirmationForSession(sid || sse.activeSessionId.value)
     _transitionTurnScoped('idle', '', sid, null)
     r.stopClock()
     // 只有还在看这个会话时才滚动，后台会话收尾不打断用户当前阅读

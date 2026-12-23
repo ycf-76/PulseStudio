@@ -432,6 +432,11 @@ function onGuardianRejected() {
   // 只清本会话的卡：别的会话可能同时在等确认，不能被顺手抹掉
   clearConfirmationForSession(props.sseSessionId)
   _patchGuardianMeta({ guardianResolved: 'rejected', guardianError: '' })
+  // 取消后暂停态的 SSE 早已关流（pause-close），收不到 agent_loop_done：
+  // 必须前端主动释放 isStreaming / streamingMsg，否则输入框永久禁用（只能刷新）。
+  if (typeof ctx.onChatConfirmed === 'function') {
+    ctx.onChatConfirmed(props.msg, 'reject')
+  }
 }
 
 function onStoryboardRevise(msg: ChatMessage, comment: string) {
@@ -761,11 +766,24 @@ watch(
         // （停止/断网/热重载），不重订阅则续跑事件全落空、界面永远"思考中"。
         onAction: (action: string) => {
           if (action === 'confirmed') onGuardianConfirmed()
+          else if (action === 'rejected') onGuardianRejected()
         },
       })
     }
   },
   { immediate: true }
+)
+
+// 离开等待态（运行/完成/出错/取消）后清掉本会话残留的确认请求：
+// 否则 pendingConfirm.req 一直挂在 dock，isPaused 恒真 → 新消息被暂停分支吞掉。
+// 注意只在「最终状态」不是 awaiting_* 时清，避免把 onAction 内同步注册的二次暂停卡误删。
+watch(
+  () => props.msg.agentMeta?.workflowStatus,
+  (st) => {
+    if (st && !String(st).startsWith('awaiting_')) {
+      clearConfirmationForSession(props.sseSessionId)
+    }
+  }
 )
 
 // 另外三类确认/澄清/分镜：统一注册到 dock

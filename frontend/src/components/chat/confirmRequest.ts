@@ -9,12 +9,14 @@
  * 于是 A 会话等确认、B 会话也在等确认时，两张卡不会互相顶掉；
  * 切回 A 时它的卡片自动回到 dock，切到 B 时 dock 换成 B 的。
  */
-import { reactive } from 'vue'
+import { reactive, toRaw } from 'vue'
 import type { ChatMessage } from './cell-types'
 
 export type PendingKind = 'guardian' | 'confirm' | 'clarify' | 'storyboard' | 'cutplan'
 
 export interface PendingConfirm {
+  /** 每次注册唯一：dock 卡片用它做 :key，避免二次暂停复用旧实例（旧实例的 visible/isProcessed 已关闭） */
+  id?: number
   kind: PendingKind
   sessionId: string
   loopStatePath: string
@@ -33,14 +35,28 @@ export const pendingConfirm = reactive<{ req: PendingConfirm | null }>({ req: nu
 /** 每个会话最多一张待决策卡（同会话二次暂停会覆盖旧的，符合语义） */
 const _requests = new Map<string, PendingConfirm>()
 let _viewSessionId: string | null = null
+let _seq = 0
 
 function _keyOf(sid: string | null | undefined): string {
   return String(sid || '')
 }
 
+/**
+ * 判定两个引用是否同一条确认请求。
+ * pendingConfirm 是 reactive，读取 pendingConfirm.req 拿到的是代理对象，
+ * 而 _requests Map 存的是原始对象——直接 `===` 恒为 false，会导致
+ * clearConfirmation / clearConfirmationForSession 永远清不掉旧请求（残留死卡）。
+ * 统一按 id（或 toRaw 身份）比较。
+ */
+function _sameRequest(a: PendingConfirm | null | undefined, b: PendingConfirm | null | undefined): boolean {
+  if (!a || !b) return false
+  if (a.id != null && b.id != null) return a.id === b.id
+  return toRaw(a) === toRaw(b)
+}
+
 function _syncView() {
   const next = _requests.get(_keyOf(_viewSessionId)) || null
-  if (pendingConfirm.req !== next) pendingConfirm.req = next
+  if (!_sameRequest(pendingConfirm.req, next)) pendingConfirm.req = next
 }
 
 /** 视图切到某个会话：dock 换成该会话自己的卡（没有就收起） */
@@ -50,6 +66,7 @@ export function setConfirmViewSession(sessionId: string | null | undefined) {
 }
 
 export function requestConfirmation(req: PendingConfirm) {
+  if (req.id == null) req.id = ++_seq
   _requests.set(_keyOf(req.sessionId), req)
   // 视图未绑定（草稿态）或正是该会话时，立即上屏
   if (!_viewSessionId || _viewSessionId === _keyOf(req.sessionId)) {
@@ -63,7 +80,7 @@ export function clearConfirmationForSession(sessionId: string | null | undefined
   const existing = _requests.get(key)
   if (!existing) return
   _requests.delete(key)
-  if (pendingConfirm.req === existing) pendingConfirm.req = null
+  if (_sameRequest(pendingConfirm.req, existing)) pendingConfirm.req = null
 }
 
 export function clearConfirmation(expected?: PendingConfirm | null) {
@@ -72,9 +89,9 @@ export function clearConfirmation(expected?: PendingConfirm | null) {
   // 无条件清空会把刚注册的新卡片抹掉 → 服务端在等批准、界面却没有入口（死锁）。
   if (expected) {
     const key = _keyOf(expected.sessionId)
-    if (_requests.get(key) !== expected) return
+    if (!_sameRequest(_requests.get(key), expected)) return
     _requests.delete(key)
-    if (pendingConfirm.req === expected) pendingConfirm.req = null
+    if (_sameRequest(pendingConfirm.req, expected)) pendingConfirm.req = null
     return
   }
   _requests.clear()
