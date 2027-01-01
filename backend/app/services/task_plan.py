@@ -49,6 +49,15 @@ class GenerationError(RuntimeError):
     """任务清单 generate 模式无头生成失败。"""
 
 
+class TaskActionError(Exception):
+    """确认/重试等条目操作的业务错误（router 映射为 HTTPException）。"""
+
+    def __init__(self, status_code: int, detail: str):
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
 def _build_generation_prompt(item: TaskItem) -> str:
     topic = item.topic or ""
     keyword = item.keyword or ""
@@ -788,8 +797,33 @@ class TaskPlanService:
     # ---------- 运行状态收敛 ----------
 
     async def sync_running_runs(self) -> dict[str, int]:
-        """运行状态收敛降级为空操作（无工作流引擎）。"""
-        return {"published": 0, "failed": 0, "unchanged": 0}
+        """把已终态条目对应的 running run 收敛到终态（避免悬挂）。"""
+        result = {"published": 0, "failed": 0, "unchanged": 0}
+        runs = (
+            await self.db.scalars(select(TaskRun).where(TaskRun.status == TaskRunStatus.RUNNING))
+        ).all()
+        now = _now()
+        for run in runs:
+            item = await self.db.get(TaskItem, run.task_item_id)
+            if item is None:
+                continue
+            if item.status == TaskItemStatus.PUBLISHED:
+                run.status = TaskRunStatus.SUCCEEDED
+                run.finished_at = now
+                result["published"] += 1
+            elif item.status == TaskItemStatus.FAILED:
+                run.status = TaskRunStatus.FAILED
+                run.finished_at = now
+                result["failed"] += 1
+            elif item.status in (TaskItemStatus.SKIPPED, TaskItemStatus.CANCELLED):
+                run.status = TaskRunStatus.SKIPPED
+                run.finished_at = now
+                result["failed"] += 1
+            else:
+                result["unchanged"] += 1
+        if result["published"] or result["failed"]:
+            await self.db.commit()
+        return result
 
     async def _maybe_complete_plan(self, plan: TaskPlan) -> None:
         """所有条目终态后置 completed。"""
@@ -826,11 +860,15 @@ class TaskPlanService:
         config = plan.plan_config or {}
         max_retry = int(config.get("max_retry", 1))
         if not no_retry and item.retry_count < max_retry:
-            # 回置 pending，30 分钟后重扫
+            # 回置 pending，30 分钟后重扫；本次 run 记为失败（否则悬挂的 run 会被反复收敛/超时扫到）
             item.retry_count += 1
             item.status = TaskItemStatus.PENDING
             item.plan_time = _now() + timedelta(minutes=30)
             item.last_error = {"reason": reason[:500], "at": _now().isoformat()}
+            if run is not None:
+                run.status = TaskRunStatus.FAILED
+                run.failure_reason = reason[:500]
+                run.finished_at = _now()
             logger.warning(
                 f"[task_plan] item retry {item.retry_count}/{max_retry}: "
                 f"plan={plan.id} day={item.day_index} reason={reason[:120]}"
@@ -940,8 +978,161 @@ class TaskPlanService:
     # ---------- 重启恢复 ----------
 
     async def recover_orphans(self) -> dict[str, int]:
-        """orphan recovery is now a no-op (no workflow engine)."""
-        return {"converged": 0, "requeued": 0}
+        """启动恢复：把超过 45 分钟仍未收敛的 running 条目按失败策略处理。"""
+        result = {"converged": 0, "requeued": 0}
+        cutoff = _now() - timedelta(minutes=45)
+        runs = (
+            await self.db.scalars(select(TaskRun).where(TaskRun.status == TaskRunStatus.RUNNING))
+        ).all()
+        for run in runs:
+            created = run.created_at
+            if created is None:
+                continue
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=UTC)
+            if created >= cutoff:
+                continue
+            item = await self.db.get(TaskItem, run.task_item_id)
+            plan = await self.db.get(TaskPlan, run.plan_id)
+            if not item or not plan or item.status != TaskItemStatus.RUNNING:
+                continue
+            await self._fail_item(item, plan, "进程重启，执行中断", run=run)
+            result["converged"] += 1
+            if item.status == TaskItemStatus.PENDING:
+                result["requeued"] += 1
+        if result["converged"]:
+            await self.db.commit()
+        return result
+
+    # ---------- 条目确认 / 重试 ----------
+
+    async def _item_detail(self, item: TaskItem) -> dict[str, Any]:
+        run = await self._latest_run(item.id)
+        return {
+            **self._item_to_dict(item),
+            "latest_run": self._run_to_dict(run) if run else None,
+        }
+
+    async def _load_item_for_user(
+        self, user_id: str, plan_id: str, item_id: str
+    ) -> tuple[TaskPlan, TaskItem]:
+        plan = await self.db.get(TaskPlan, plan_id)
+        if plan is None or plan.user_id != user_id:
+            raise TaskActionError(404, "清单不存在")
+        item = await self.db.get(TaskItem, item_id)
+        if item is None or item.plan_id != plan_id:
+            raise TaskActionError(404, "条目不存在")
+        return plan, item
+
+    async def confirm_item(
+        self, user_id: str, plan_id: str, item_id: str, action: str
+    ) -> dict[str, Any]:
+        """处理待确认条目的 approve / reject / skip。"""
+        if action not in ("approve", "reject", "skip"):
+            raise TaskActionError(400, "action 必须是 approve/reject/skip")
+        plan, item = await self._load_item_for_user(user_id, plan_id, item_id)
+        run = await self._latest_run(item.id)
+        now = _now()
+        now_iso = now.isoformat()
+
+        if action == "approve":
+            if run is None:
+                raise TaskActionError(409, "当前条目不在待确认状态")
+            detail = dict(run.detail or {})
+            prev = detail.get("publish")
+            # 幂等：已成功发布过的条目直接返回（即使 run 已是 succeeded）
+            if isinstance(prev, dict) and prev.get("status") == "submitted":
+                return await self._item_detail(item)
+            if run.status != TaskRunStatus.AWAITING_CONFIRMATION:
+                raise TaskActionError(409, "当前条目不在待确认状态")
+
+            draft = dict(detail.get("draft") or {})
+            if not draft.get("title") or not draft.get("content"):
+                art_id = str(detail.get("artifact_id") or "")
+                artifact = load_artifact(art_id) if art_id else None
+                if artifact is not None:
+                    derived = publish_service.derive_draft_from_artifact(artifact)
+                    draft = {**derived, **{k: v for k, v in draft.items() if v}}
+
+            platform = self._resolve_platform(item, plan)
+            try:
+                result = await self._publish_for_item(
+                    item,
+                    plan,
+                    run,
+                    artifact_id=str(detail.get("artifact_id") or ""),
+                    draft=draft,
+                    auto_submit=True,
+                )
+            except Exception as e:  # noqa: BLE001
+                result = {
+                    "ok": False,
+                    "platform": platform,
+                    "status": "failed",
+                    "message": str(e),
+                    "url": "",
+                    "note_id": "",
+                    "screenshot_base64": "",
+                }
+
+            detail = dict(run.detail or {})
+            detail["publish"] = result
+            confirmation = dict(detail.get("confirmation") or {})
+            confirmation.update({"action": "approve", "at": now_iso, "by": "web"})
+            detail["confirmation"] = confirmation
+            if result.get("status") == "submitted":
+                item.status = TaskItemStatus.PUBLISHED
+                plan.published_days += 1
+                run.status = TaskRunStatus.SUCCEEDED
+                run.finished_at = now
+                run.detail = detail
+                self.db.add(item)
+                self.db.add(plan)
+                self.db.add(run)
+                await self._maybe_complete_plan(plan)
+                await self.db.commit()
+                return await self._item_detail(item)
+
+            # 发布失败 / awaiting_manual：保持待确认，允许再次 approve 或 reject/skip
+            detail["awaiting_since"] = now_iso
+            run.detail = detail
+            self.db.add(run)
+            await self.db.commit()
+            return await self._item_detail(item)
+
+        if action == "reject":
+            detail = dict(run.detail or {}) if run is not None else {}
+            confirmation = dict(detail.get("confirmation") or {})
+            confirmation.update({"action": "reject", "at": now_iso, "by": "web"})
+            detail["confirmation"] = confirmation
+            if run is not None:
+                run.detail = detail
+            await self._fail_item(item, plan, "人工打回", run=run)
+            await self.db.commit()
+            return await self._item_detail(item)
+
+        # skip
+        item.status = TaskItemStatus.SKIPPED
+        if run is not None:
+            run.status = TaskRunStatus.SKIPPED
+            run.finished_at = now
+            self.db.add(run)
+        self.db.add(item)
+        await self.db.commit()
+        return await self._item_detail(item)
+
+    async def retry_item(self, user_id: str, plan_id: str, item_id: str) -> dict[str, Any]:
+        """重试失败条目：重置为 pending，等待下一轮扫描拾取。"""
+        _plan, item = await self._load_item_for_user(user_id, plan_id, item_id)
+        if item.status != TaskItemStatus.FAILED:
+            raise TaskActionError(409, "只有失败条目可以重试")
+        item.status = TaskItemStatus.PENDING
+        item.plan_time = _now()
+        item.retry_count = 0
+        item.last_error = None
+        self.db.add(item)
+        await self.db.commit()
+        return await self._item_detail(item)
 
     # ---------- 序列化 ----------
 
@@ -998,8 +1189,47 @@ _PIPELINE_DEF_CACHE: str | None = None
 # ============================================================================
 
 
+async def expire_awaiting_confirmations() -> dict[str, int]:
+    """待确认超时收敛：超过 confirm_timeout_min 未处理的按打回处理并通知。"""
+    expired = 0
+    now = _now()
+    try:
+        async with AsyncSessionLocal() as db:
+            svc = TaskPlanService(db)
+            runs = (
+                await db.scalars(
+                    select(TaskRun).where(TaskRun.status == TaskRunStatus.AWAITING_CONFIRMATION)
+                )
+            ).all()
+            for run in runs:
+                detail = run.detail or {}
+                raw = detail.get("awaiting_since")
+                if not raw:
+                    continue
+                try:
+                    since = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+                if since.tzinfo is None:
+                    since = since.replace(tzinfo=UTC)
+                item = await db.get(TaskItem, run.task_item_id)
+                plan = await db.get(TaskPlan, run.plan_id)
+                if not item or not plan:
+                    continue
+                timeout_min = int((plan.plan_config or {}).get("confirm_timeout_min") or 30)
+                if now - since < timedelta(minutes=timeout_min):
+                    continue
+                await svc._fail_item(item, plan, "待确认超时未处理", run=run)
+                expired += 1
+            if expired:
+                await db.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.exception(f"[task_plan] expire_awaiting_confirmations failed: {e}")
+    return {"expired": expired}
+
+
 async def run_task_scan() -> dict[str, int]:
-    """每分钟执行：到期任务扫描执行 → 运行状态收敛 → 挂起工作流处理。
+    """每分钟执行：到期任务扫描执行 → 运行状态收敛 → 待确认超时 → 挂起工作流处理。
 
     自开 session（AsyncSessionLocal），不依赖请求上下文。
     """
@@ -1011,6 +1241,7 @@ async def run_task_scan() -> dict[str, int]:
             sync = await svc.sync_running_runs()
             result["sync_published"] = sync["published"]
             result["sync_failed"] = sync["failed"]
+            result["expired"] = (await expire_awaiting_confirmations())["expired"]
             paused = await svc.handle_paused_workflows()
             for k, v in paused.items():
                 result[f"paused_{k}"] = v

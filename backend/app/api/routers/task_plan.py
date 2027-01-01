@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user
 from app.api.schemas.common import StandardResponse
 from app.db.session import get_db
-from app.services.task_plan import TaskPlanService, decompose_intent
+from app.services.task_plan import TaskActionError, TaskPlanService, decompose_intent
 
 logger = logging.getLogger(__name__)
 
@@ -176,3 +176,42 @@ async def cancel_plan(
     if not ok:
         raise HTTPException(status_code=400, detail="取消失败（清单不存在或已终态）")
     return StandardResponse(data={"id": plan_id, "status": "cancelled"}, message="清单已取消")
+
+
+class ConfirmActionRequest(BaseModel):
+    """待确认条目的处理动作。"""
+
+    action: str = Field(..., pattern="^(approve|reject|skip)$")
+
+
+@router.post("/{plan_id}/items/{item_id}/confirm")
+async def confirm_item(
+    plan_id: str,
+    item_id: str,
+    body: ConfirmActionRequest,
+    user_id: str = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> StandardResponse[dict[str, Any]]:
+    """处理待确认条目：approve 发布 / reject 按失败策略打回 / skip 跳过。"""
+    service = TaskPlanService(db)
+    try:
+        data = await service.confirm_item(user_id, plan_id, item_id, body.action)
+    except TaskActionError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail) from e
+    return StandardResponse(data=data)
+
+
+@router.post("/{plan_id}/items/{item_id}/retry")
+async def retry_item(
+    plan_id: str,
+    item_id: str,
+    user_id: str = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> StandardResponse[dict[str, Any]]:
+    """重试失败条目：重置为待执行，等待下一轮扫描拾取。"""
+    service = TaskPlanService(db)
+    try:
+        data = await service.retry_item(user_id, plan_id, item_id)
+    except TaskActionError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail) from e
+    return StandardResponse(data=data)
