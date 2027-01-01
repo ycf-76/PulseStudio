@@ -100,6 +100,10 @@ def _register_single_md(
         logger.warning(f"[prompt_skills] empty frontmatter in {md_file.name}, skipping")
         return None
 
+    if frontmatter.get("enabled", True) is False:
+        logger.info(f"[prompt_skills] disabled skill skipped: {md_file.name}")
+        return None
+
     node_type = frontmatter.get("node_type", "")
     name = frontmatter.get("name", "")
     if not node_type or not name:

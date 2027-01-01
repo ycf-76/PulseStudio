@@ -7,6 +7,7 @@ description: |
   带已回复去重、逐条间隔防风控、dry-run 预演。用 notes 列笔记或 fetch --url 贴链接，免手动拆 token。
   触发：抓小红书评论 / 回复评论 / 删除评论 / 删评 / 维护评论区 / 看我某条笔记的评论。
 node_type: publish
+enabled: false
 ---
 
 # 小红书评论助手（xhs-comment-reply）

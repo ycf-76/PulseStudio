@@ -6,6 +6,7 @@ description: >
   "把这个活动记到日历""最近的发布节奏""哪个平台该更新了"时触发。是发布时间线的权威底座，
   与 skill-publish-log（指标底座）互补：本底座管"何时发什么/该做什么"，publish-log 管"每条数据表现"。
 node_type: attribute
+enabled: false
 ---
 
 # 统一内容日历底座

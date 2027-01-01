@@ -82,12 +82,15 @@ def _load_capability_skill_modules() -> tuple[str, ...]:
         "capabilities.video.skills.multi_image_video",
         "capabilities.video.skills.meme_render",
         "capabilities.video.skills.tts2",
+        "capabilities.video.skills.knowledge_demo",
         "capabilities.messaging.skills.wechat_send_text",
+        "capabilities.messaging.skills.wechat_send_image",
         "capabilities.messaging.skills.wechat_send_file",
         "capabilities.messaging.skills.feishu_file_ops",
         "capabilities.messaging.skills.feishu_wiki_doc",
         "capabilities.messaging.skills.feishu_bitable",
         "capabilities.messaging.skills.email_send",
+        "capabilities.messaging.skills.publish_work",
     )
 
 
