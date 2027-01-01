@@ -307,6 +307,8 @@ class TaskPlanService:
                     day_index=int(it.get("day_index", 1)),
                     topic=str(it.get("topic", ""))[:500],
                     keyword=(str(it["keyword"])[:200] if it.get("keyword") else None),
+                    work_id=(str(it["work_id"])[:64] if it.get("work_id") else None),
+                    platform=(str(it["platform"])[:32] if it.get("platform") else None),
                     plan_time=plan_time,
                     status=TaskItemStatus.PENDING,
                 )
@@ -601,6 +603,7 @@ class TaskPlanService:
         await notification_bus.publish(
             "task_plan_event",
             {"plan_id": plan.id, "title": title, "message": message},
+            user_id=plan.user_id,
         )
 
     # ---------- 重启恢复 ----------
@@ -633,6 +636,8 @@ class TaskPlanService:
             "day_index": it.day_index,
             "topic": it.topic,
             "keyword": it.keyword,
+            "work_id": it.work_id,
+            "platform": it.platform,
             "plan_time": it.plan_time.isoformat() if it.plan_time else None,
             "status": it.status.value,
             "retry_count": it.retry_count,

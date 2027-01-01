@@ -25,7 +25,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import inspect as _sa_inspect
+from sqlalchemy import select as _sa_select
 from sqlalchemy import text as _sa_text
+from sqlalchemy.exc import OperationalError as _SAOperationalError
+from sqlalchemy.exc import TimeoutError as _SATimeoutError
 from starlette.middleware.base import BaseHTTPMiddleware
 
 import app.db.models  # noqa: F401 — ensure all ORM models registered with Base.metadata
@@ -44,6 +47,7 @@ from app.api.routers import (
     config,
     creative_artifact,
     dashboard,
+    douyin,
     feedback,
     feishu_bot,
     feishu_docs,
@@ -152,8 +156,32 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     print_banner()
 
+    # OS 原生沙箱：给 workspace/产物目录打 Low 可写标签 + .env 打 NR 标签，
+    # 并做一次真实探测（能否起 Low 完整性子进程）。探测不通过时 bash 工具
+    # 自动降级为普通子进程，不阻断启动。
+    if settings.sandbox_enabled:
+        try:
+            from app.sandbox import init_sandbox, sandbox_available
+
+            summary = await asyncio.to_thread(init_sandbox)
+            ok = await asyncio.to_thread(sandbox_available)
+            logger.info(
+                "[sandbox] init: writable=%s secrets=%s probe=%s",
+                summary["writable_roots"],
+                summary["protected_secrets"],
+                "ok" if ok else "unavailable (bash 降级为普通子进程)",
+            )
+            _hstep("Sandbox", ok, "low_integrity" if ok else "degraded")
+        except Exception as e:  # noqa: BLE001 - 非 Windows / 缺 pywin32 时不阻断启动
+            logger.warning(f"[sandbox] init skipped: {e}")
+            _hstep("Sandbox", False, str(e))
+    else:
+        logger.info("[sandbox] disabled by SANDBOX_ENABLED=false")
+        _hstep("Sandbox", True, "disabled")
+
     # 启动时自动创建表
     logger.debug("Initializing database tables...")
+    pool_owner_id = ""
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
@@ -170,11 +198,120 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     logger.info("Added chat_sessions.folder_id column")
             except Exception as e2:
                 logger.warning(f"chat_sessions.folder_id column check skipped: {e2}")
+            try:
+                cols = await conn.run_sync(
+                    lambda sync: _sa_inspect(sync).get_columns("topic_pool_items")
+                )
+                if not any(c["name"] == "owner_user_id" for c in cols):
+                    await conn.execute(
+                        _sa_text(
+                            "ALTER TABLE topic_pool_items "
+                            "ADD COLUMN owner_user_id VARCHAR(128) NOT NULL DEFAULT ''"
+                        )
+                    )
+                    logger.info("Added topic_pool_items.owner_user_id column")
+                # MySQL 不支持 CREATE INDEX IF NOT EXISTS，改为先查索引再按需创建
+                existing_indexes = await conn.run_sync(
+                    lambda sync: _sa_inspect(sync).get_indexes("topic_pool_items")
+                )
+                index_names = {idx.get("name") for idx in existing_indexes}
+                for name, columns in (
+                    ("ix_topic_pool_owner_user_id", "(owner_user_id)"),
+                    ("ix_topic_pool_owner_created", "(owner_user_id, created_at)"),
+                ):
+                    if name in index_names:
+                        continue
+                    await conn.execute(
+                        _sa_text(f"CREATE INDEX {name} ON topic_pool_items {columns}")
+                    )
+                    logger.info(f"Created index {name} on topic_pool_items")
+                owner = (
+                    await conn.execute(
+                        _sa_text(
+                            "SELECT u.id FROM users u "
+                            "LEFT JOIN (SELECT user_id, COUNT(*) AS cnt FROM "
+                            "published_content_performance GROUP BY user_id) p "
+                            "ON p.user_id = u.id "
+                            "ORDER BY COALESCE(p.cnt, 0) DESC, u.created_at ASC LIMIT 1"
+                        )
+                    )
+                ).first()
+                if owner:
+                    pool_owner_id = str(owner[0])
+                    result = await conn.execute(
+                        _sa_text(
+                            "UPDATE topic_pool_items SET owner_user_id = :owner "
+                            "WHERE owner_user_id IS NULL OR owner_user_id = ''"
+                        ),
+                        {"owner": str(owner[0])},
+                    )
+                    if result.rowcount:
+                        logger.info(
+                            f"Backfilled topic_pool_items.owner_user_id -> {owner[0]} "
+                            f"({result.rowcount} rows)"
+                        )
+            except Exception as e2:
+                logger.warning(f"topic_pool_items.owner_user_id check skipped: {e2}")
+            # 共享域改造：把存量行内的收藏/浏览状态搬进 topic_pool_user_states。
+            # 只搬「有收藏或有浏览」的行，NOT EXISTS 保证重启重复执行幂等。
+            # 注意：is_hidden 是 NOT NULL 且无库级默认值，raw INSERT 必须显式给 0，
+            # 否则 MySQL 严格模式会报 1364（Field 'is_hidden' doesn't have a default value）。
+            try:
+                result = await conn.execute(
+                    _sa_text(
+                        "INSERT INTO topic_pool_user_states "
+                        "(user_id, item_id, is_favorited, view_count, is_hidden) "
+                        "SELECT i.owner_user_id, i.id, i.is_favorited, i.view_count, 0 "
+                        "FROM topic_pool_items i "
+                        "WHERE i.owner_user_id <> '' "
+                        "AND (i.is_favorited = TRUE OR i.view_count > 0) "
+                        "AND NOT EXISTS ("
+                        "  SELECT 1 FROM topic_pool_user_states s "
+                        "  WHERE s.user_id = i.owner_user_id AND s.item_id = i.id"
+                        ")"
+                    )
+                )
+                if result.rowcount:
+                    logger.info(
+                        f"Backfilled topic_pool_user_states ({result.rowcount} rows)"
+                    )
+            except Exception as e3:
+                logger.warning(f"topic_pool_user_states backfill skipped: {e3}")
+            try:
+                cols = await conn.run_sync(lambda sync: _sa_inspect(sync).get_columns("task_items"))
+                names = {c["name"] for c in cols}
+                if "work_id" not in names:
+                    await conn.execute(
+                        _sa_text("ALTER TABLE task_items ADD COLUMN work_id VARCHAR(64)")
+                    )
+                    logger.info("Added task_items.work_id column")
+                if "platform" not in names:
+                    await conn.execute(
+                        _sa_text("ALTER TABLE task_items ADD COLUMN platform VARCHAR(32)")
+                    )
+                    logger.info("Added task_items.platform column")
+            except Exception as e4:
+                logger.warning(f"task_items columns check skipped: {e4}")
         logger.info("Database tables ready")
         _hstep("DB tables", True)
     except Exception as e:
         logger.warning(f"Database init skipped: {e}")
         _hstep("DB tables", False, str(e))
+
+    # 产物目录用户隔离：把没有归属的历史顶层产物搬进主用户目录（一次性、幂等）
+    if pool_owner_id:
+        try:
+            from app.db.models import User
+            from app.db.session import AsyncSessionLocal
+            from app.services.output_index import migrate_legacy_outputs
+
+            async with AsyncSessionLocal() as session:
+                all_user_ids = list((await session.scalars(_sa_select(User.id))).all())
+            migrate_legacy_outputs(pool_owner_id, all_user_ids)
+            _hstep("outputs isolation", True)
+        except Exception as e:
+            logger.warning(f"outputs isolation migration skipped: {e}")
+            _hstep("outputs isolation", False, str(e))
 
     # 初始化 LangSmith 追踪（设置环境变量，LangGraph 运行自动上报）
     if settings.langchain_tracing_v2 and settings.langchain_api_key:
@@ -634,9 +771,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # 所有任务的调用栈打进日志，下次冻结可以直接看到是谁堵住了循环。
     _lag_task = asyncio.create_task(_event_loop_watchdog())
 
+    # WAL checkpoint 后台任务：SQLite 下自动 checkpoint 会在写者 commit 里
+    # 同步执行，WAL 满阈值且读标记推不动时会把每次写的持门时间放大一个量级。
+    # 这里改成写门之外定期 PASSIVE checkpoint，写提交只负责写 WAL 帧。
+    _wal_task = asyncio.create_task(_wal_checkpoint_loop())
+
     yield
 
     _lag_task.cancel()
+    _wal_task.cancel()
 
     # 关闭 SSE 桥与单实例锁
     if _bridge_task is not None and not _bridge_task.done():
@@ -689,14 +832,23 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         await video_worker.stop()
     except Exception as e:
         logger.warning(f"Video worker shutdown failed: {e}")
+    # 记忆写是写后置批处理，退出前先排空队列，避免进程结束时丢掉已入队的写
+    try:
+        from app.services.agent_memory import flush_memory_queue
+
+        await flush_memory_queue()
+    except Exception as e:
+        logger.warning(f"Memory queue flush failed: {e}")
     await engine_dispose()
 
 
 async def engine_dispose() -> None:
     """关闭数据库引擎连接池。"""
-    from app.db.session import engine
+    from app.db.session import engine, write_engine
 
     await engine.dispose()
+    if write_engine is not engine:
+        await write_engine.dispose()
 
 
 app = FastAPI(
@@ -715,6 +867,45 @@ async def global_exception_handler(request: Request, exc: Exception):
 
     tb = traceback.format_exc()
     logger.error(f"Unhandled exception on {request.method} {request.url}: {exc}\n{tb}")
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"Internal Server Error: {str(exc)}", "traceback": tb},
+    )
+
+
+@app.exception_handler(_SATimeoutError)
+async def db_pool_timeout_handler(request: Request, exc: Exception):
+    """连接池借连接超时 → 503，让客户端按 Retry-After 快速重试。
+
+    默认池超时 30s 期间用户只能干等，最后还吃 500。改成过载时快速失败：
+    给出可重试语义，前端/网关可据此退避重试，而不是把请求打成硬错误。
+    """
+    logger.warning(f"[db] pool timeout on {request.method} {request.url}: {exc}")
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "服务繁忙，请稍后重试"},
+        headers={"Retry-After": "2"},
+    )
+
+
+@app.exception_handler(_SAOperationalError)
+async def db_operational_error_handler(request: Request, exc: Exception):
+    """SQLite 写锁冲突 → 503；其余数据库操作错误仍按 500 处理。"""
+    if "locked" in str(exc).lower():
+        stmt = getattr(exc, "statement", None)
+        stmt = " ".join(str(stmt).split())[:200] if stmt else "<unknown>"
+        logger.warning(
+            f"[db] database locked on {request.method} {request.url}: {exc} | stmt={stmt}"
+        )
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "服务繁忙，请稍后重试"},
+            headers={"Retry-After": "1"},
+        )
+    import traceback
+
+    tb = traceback.format_exc()
+    logger.error(f"[db] operational error on {request.method} {request.url}: {exc}\n{tb}")
     return JSONResponse(
         status_code=500,
         content={"detail": f"Internal Server Error: {str(exc)}", "traceback": tb},
@@ -873,9 +1064,36 @@ async def _event_loop_watchdog(interval_s: float = 10.0) -> None:
             await asyncio.sleep(interval_s)
 
 
+async def _wal_checkpoint_loop(interval_s: float = 0.0) -> None:
+    """周期性在写门之外做 SQLite WAL checkpoint。
+
+    自动 checkpoint 在写者 commit 内同步执行，WAL 满阈值时每次写都要付
+    一次推进代价；SSE 长读事务又让最老读标记推不动，导致写门被持续放大。
+    这里用 PASSIVE 模式（不阻塞读者、拿不到写锁立即返回）在后台摊平。
+
+    间隔可用 WAL_CKPT_INTERVAL 环境变量覆盖（秒），<=0 表示关闭该任务。
+    实测（50 并发、同一库）：间隔 0/5s 时 WAL 帧持续堆积，wal-index 满后
+    写者 commit 内部被迫做阻塞 checkpoint，单条语句从 ~12ms 涨到 200ms+，
+    写门 hold 从 35ms 涨到 700ms，p50 从 3.8s 劣化到 53s；1s 间隔即可稳定。
+    """
+    from app.db.session import checkpoint_wal, is_sqlite
+
+    if interval_s <= 0:
+        interval_s = float(os.environ.get("WAL_CKPT_INTERVAL", "1"))
+    if interval_s <= 0 or not is_sqlite:
+        return
+    while True:
+        try:
+            await asyncio.sleep(interval_s)
+            await checkpoint_wal()
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            logger.debug("[wal] checkpoint loop error", exc_info=True)
+
+
 @app.get("/health", tags=["系统"])
 async def health_check() -> dict[str, str]:
-    """健康检查端点。"""
     from app.cache import redis_client
 
     cache_status = "redis" if redis_client.is_connected else "fallback"
@@ -905,6 +1123,7 @@ app.include_router(topic_pool.router)
 app.include_router(memory.router)
 app.include_router(my_works.router)
 app.include_router(accounts.router)  # 平台账号管理 API（账号绑定 + 作品数据回收）
+app.include_router(douyin.router)  # 抖音官方 CLI API（扫码授权 + dry-run/confirm 双闸门发布）
 app.include_router(workspace.router)
 app.include_router(plugins.router)  # Plugin system API (v2.0)
 app.include_router(governance.router)  # Governance Stats API
