@@ -30,13 +30,35 @@ from app.db.models import (
     TaskRun,
     TaskRunStatus,
 )
+from app.agents.chat_agent import ChatAgent
 from app.db.session import AsyncSessionLocal
-from app.services import publish_service
-from app.services.creative_artifact import load_artifact, to_card_draft
+from app.services import chat_session, publish_service
+from app.services.creative_artifact import (
+    list_artifacts_for_user,
+    load_artifact,
+    save_card_draft_artifact,
+    to_card_draft,
+)
 from app.services.notification_bus import notification_bus
 from app.services.quality_gate import run_quality_gate
 
 logger = logging.getLogger(__name__)
+
+
+class GenerationError(RuntimeError):
+    """任务清单 generate 模式无头生成失败。"""
+
+
+def _build_generation_prompt(item: TaskItem) -> str:
+    topic = item.topic or ""
+    keyword = item.keyword or ""
+    return (
+        "请为以下排期选题创作一篇小红书图文笔记并完成卡片草稿：\n"
+        f"- 选题：{topic}\n"
+        f"- 关键词：{keyword}\n"
+        "- 输出要求：标题 + 正文 + 标签 + card_draft（pages 数组，调用现有卡片技能产出）。\n"
+        "- 只生成这一条内容，不要发布、不要询问澄清、不要修改其他作品。"
+    )
 
 # 后台执行协程强引用池：事件循环对 Task 仅持弱引用，不持强引用可能被 GC 静默回收
 _pipeline_tasks: set[asyncio.Task] = set()
@@ -523,7 +545,7 @@ class TaskPlanService:
         else:
             try:
                 artifact_id, draft = await self._generate_content(item, plan, run)
-            except Exception as e:  # GenerationError 等
+            except GenerationError as e:
                 await self._fail_item(item, plan, str(e), run=run)
                 return False
             detail = dict(run.detail or {})
@@ -671,8 +693,97 @@ class TaskPlanService:
     async def _generate_content(
         self, item: TaskItem, plan: TaskPlan, run: TaskRun
     ) -> tuple[str, dict[str, Any]]:
-        """到期无头生成内容（generate 模式）。Task 6 实现。"""
-        raise NotImplementedError("generate mode is implemented in Task 6")
+        """到期无头生成内容（generate 模式）。返回 (artifact_id, draft)。"""
+        try:
+            await chat_session.ensure_session(
+                session_id=item.id,
+                user_id=plan.user_id,
+                title=f"[排期] {(item.topic or '')[:40]}",
+            )
+        except Exception as e:  # noqa: BLE001 - 会话落库失败不阻断生成
+            logger.warning(f"[task_plan] ensure_session failed: {e}")
+
+        cfg = plan.plan_config or {}
+        timeout = float(cfg.get("generation_timeout_sec") or 300)
+        prompt = _build_generation_prompt(item)
+        try:
+            agent = ChatAgent()
+            result = await asyncio.wait_for(
+                agent.process(
+                    message=prompt,
+                    session_id=item.id,
+                    user_id=plan.user_id,
+                    account_id=plan.account_id or "",
+                    workflow_id=item.id,
+                    creation_type=cfg.get("creation_type") or "image_text",
+                    auto_approve=True,
+                    extra_system_prompt=(
+                        "你正在执行任务清单的定时生成：只产出这一条内容的卡片草稿，不要发布、不要提问。"
+                    ),
+                ),
+                timeout=timeout,
+            )
+        except Exception as e:  # 包含 TimeoutError
+            raise GenerationError(f"生成失败：{e}") from e
+
+        run.detail = {
+            **(run.detail or {}),
+            "generation": {"status": getattr(result, "status", "unknown"), "session_id": item.id},
+        }
+        if result.status != "agent_output":
+            msg = f"生成未完成（{result.status}）：{(result.message or '')[:120]}"
+            await self._write_generation_messages(item, prompt, result.message or msg, None)
+            raise GenerationError(msg)
+
+        output_data = result.output.output if result.output else {}
+        if not isinstance(output_data, dict):
+            output_data = {}
+
+        artifact_id = ""
+        try:
+            found = await list_artifacts_for_user(plan.user_id, limit=1, session_id=item.id)
+            if found:
+                artifact_id = str(found[0].get("artifact_id") or "")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[task_plan] list artifacts failed: {e}")
+        if not artifact_id and isinstance(output_data.get("card_draft"), dict):
+            try:
+                artifact_id = await save_card_draft_artifact(
+                    user_id=plan.user_id,
+                    card_draft=output_data["card_draft"],
+                    session_id=item.id,
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[task_plan] save card draft artifact failed: {e}")
+        if not artifact_id:
+            await self._write_generation_messages(item, prompt, result.message or "未产出草稿", None)
+            raise GenerationError("生成未产出卡片草稿")
+
+        artifact = load_artifact(artifact_id)
+        draft = publish_service.derive_draft_from_artifact(artifact) if artifact is not None else {}
+        await self._write_generation_messages(
+            item,
+            prompt,
+            result.message or (output_data.get("summary") or "已生成草稿"),
+            output_data.pop("_world_state_snapshot", None),
+        )
+        return artifact_id, draft
+
+    async def _write_generation_messages(
+        self, item: TaskItem, prompt: str, reply: str, creative_state: dict | None
+    ) -> None:
+        """把无头生成的 user 指令与 assistant 结果写入 ChatSession（失败只记日志）。"""
+        try:
+            await chat_session.add_message(item.id, "user", prompt)
+            await chat_session.add_message(
+                item.id,
+                "assistant",
+                reply or "已生成草稿",
+                agent_meta={"source": "task_plan", "workflow_status": "completed"},
+                creative_state=creative_state,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[task_plan] write generation messages failed: {e}")
 
     # ---------- 运行状态收敛 ----------
 
