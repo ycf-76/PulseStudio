@@ -20,21 +20,35 @@ depends_on = None
 
 
 def upgrade() -> None:
+    insp = sa.inspect(op.get_bind())
+    if "published_content_performance" not in insp.get_table_names():
+        return
+    existing = {c["name"] for c in insp.get_columns("published_content_performance")}
+    if {"detail_refresh_at", "detail_refresh_attempts"} <= existing:
+        return
     with op.batch_alter_table("published_content_performance") as batch_op:
-        batch_op.add_column(
-            sa.Column("detail_refresh_at", sa.DateTime(timezone=True), nullable=True)
-        )
-        batch_op.add_column(
-            sa.Column(
-                "detail_refresh_attempts",
-                sa.Integer(),
-                nullable=False,
-                server_default="0",
+        if "detail_refresh_at" not in existing:
+            batch_op.add_column(
+                sa.Column("detail_refresh_at", sa.DateTime(timezone=True), nullable=True)
             )
-        )
+        if "detail_refresh_attempts" not in existing:
+            batch_op.add_column(
+                sa.Column(
+                    "detail_refresh_attempts",
+                    sa.Integer(),
+                    nullable=False,
+                    server_default="0",
+                )
+            )
 
 
 def downgrade() -> None:
+    insp = sa.inspect(op.get_bind())
+    if "published_content_performance" not in insp.get_table_names():
+        return
+    existing = {c["name"] for c in insp.get_columns("published_content_performance")}
     with op.batch_alter_table("published_content_performance") as batch_op:
-        batch_op.drop_column("detail_refresh_attempts")
-        batch_op.drop_column("detail_refresh_at")
+        if "detail_refresh_attempts" in existing:
+            batch_op.drop_column("detail_refresh_attempts")
+        if "detail_refresh_at" in existing:
+            batch_op.drop_column("detail_refresh_at")

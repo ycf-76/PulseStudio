@@ -5,6 +5,7 @@ description: |
   流程与选择器移植自成熟开源实现 xiaohongshu-mcp（含发布成功校验、上传完成等待、话题联想绑定、
   新旧发布按钮兼容、反检测）。适用场景：发布图文笔记、发布视频、扫码登录、发布前预检。
 node_type: publish
+enabled: false
 ---
 
 # 小红书发布助手（xhs-publisher）

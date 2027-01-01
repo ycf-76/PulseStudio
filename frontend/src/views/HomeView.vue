@@ -147,7 +147,9 @@ import {
   getDashboardOverview, getContentAnalysis, getFollowerAnalysis,
   type DashboardOverview, type ContentAnalysis, type FollowerAnalysis, type PlatformAccountInfo,
 } from '@/api/dashboard'
-import { listTaskPlans, getTaskPlanDetail, type TaskPlanSummary, type TaskPlanDetail, type TaskItemInfo } from '@/api/taskPlan'
+import { type TaskItemInfo } from '@/api/taskPlan'
+import { getSchedule } from '@/api/schedule'
+import { toHomeTaskItem } from '@/components/calendar/scheduleModel'
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -176,7 +178,7 @@ function handleNavClick(pageName: string) {
 const overview = ref<DashboardOverview | null>(null)
 const contentAnalysis = ref<ContentAnalysis | null>(null)
 const followerData = ref<FollowerAnalysis | null>(null)
-const planDetails = ref<TaskPlanDetail[]>([])
+const scheduleItems = ref<TaskItemInfo[]>([])
 
 const DAYS = 7
 const EMPTY_SUMMARY = { total_reads: 0, total_interactions: 0, total_count: 0, collected_count: 0, hot_count: 0, avg_engagement_rate: 0 }
@@ -201,11 +203,7 @@ const aggStats = computed(() => {
   return { likes, collects, comments, shares }
 })
 
-const allItems = computed<TaskItemInfo[]>(() => {
-  const out: TaskItemInfo[] = []
-  for (const d of planDetails.value) for (const it of d.items) out.push(it)
-  return out
-})
+const allItems = computed<TaskItemInfo[]>(() => scheduleItems.value)
 
 interface Decision {
   key: string; tone: string; tag: string; topic: string; meta: string; action: string; rank: number
@@ -328,25 +326,35 @@ function formatTime(iso: string | null): string {
   return `${d.getMonth() + 1}/${d.getDate()}`
 }
 
+function isoLocalDate(d: Date): string {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+async function loadScheduleItems() {
+  const today = new Date()
+  const end = new Date(today.getTime() + 13 * 86400000)
+  const resp = await getSchedule(isoLocalDate(today), isoLocalDate(end))
+  const rows = (resp?.days || [])
+    .flatMap(d => d.items || [])
+    .map(e => toHomeTaskItem(e))
+    .filter((x): x is TaskItemInfo => x !== null)
+  scheduleItems.value = rows
+}
+
 async function loadAll() {
-  const [ov, ca, fa, plans] = await Promise.allSettled([
+  const [ov, ca, fa, sched] = await Promise.allSettled([
     getDashboardOverview(DAYS),
     getContentAnalysis({ sort_by: 'latest', limit: 5 }),
     getFollowerAnalysis(),
-    listTaskPlans(),
+    loadScheduleItems(),
   ])
   if (ov.status === 'fulfilled') overview.value = ov.value
   if (ca.status === 'fulfilled') contentAnalysis.value = ca.value
   if (fa.status === 'fulfilled') followerData.value = fa.value
-
-  if (plans.status === 'fulfilled') {
-    const list: TaskPlanSummary[] = plans.value ?? []
-    const active = list.filter(p => p.status === 'active' || p.status === 'paused')
-    const details = await Promise.allSettled(active.map(p => getTaskPlanDetail(p.id)))
-    planDetails.value = details
-      .filter(r => r.status === 'fulfilled' && r.value)
-      .map(r => (r as PromiseFulfilledResult<TaskPlanDetail>).value)
-  }
+  if (sched.status === 'rejected') console.error('[HomeView] load schedule failed:', sched.reason)
 }
 
 onMounted(loadAll)

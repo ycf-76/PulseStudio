@@ -5,6 +5,7 @@ description: >-
   Telegram、Slack 或任意 webhook。当用户说"发布通知""发到飞书群""通知钉钉""推送到企微"
   "发布成功提醒""webhook 通知""发布完通知我""群机器人"时使用。纯脚本无第三方依赖。
 node_type: publish
+enabled: false
 ---
 
 # 发布通知推送

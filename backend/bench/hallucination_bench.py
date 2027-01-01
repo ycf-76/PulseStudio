@@ -305,6 +305,9 @@ async def run_single_seed(seed: Seed, model: str) -> RunResult:
 
     try:
         context = dict(seed.context)
+        # skill_call 原语要求 user_id（用户隔离），生产环境由 chat_agent 注入；
+        # bench 必须对齐，否则所有技能调度失败 → agent 被迫降级为澄清（假阳性）
+        context.setdefault("user_id", "bench_user")
         if context.get("has_assets") and context.get("asset_ids"):
             context["_mock_assets"] = True
 

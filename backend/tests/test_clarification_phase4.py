@@ -1,3 +1,4 @@
+# flake8: noqa
 """Phase 4 测试：LLM 自主澄清 — ClarificationTagDetector + _parse_clarification_tag
 
 2026-10-19 基线修复：app.engine.harness 包已在 loop 重构中整体移除

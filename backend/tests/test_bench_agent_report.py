@@ -4,21 +4,54 @@ from bench.agent_bench import MultiDimResult, generate_report, render_markdown
 from bench.hallucination_bench import HallucinationType, HallucinationVerdict, RunTrace, Seed
 
 
-def _result(seed_id="T1", completed=True, tool_match=True, rule=10.0, judge=None, is_h=False) -> MultiDimResult:
-    seed = Seed(seed_id=seed_id, category="high_risk", trigger="t", hallucination_type="none",
-                user_message="x", context={}, expected_tools=["a"], expected_artifacts=["card_draft"])
-    trace = RunTrace(seed_id=seed_id, model="m", ended_reason="completed",
-                     observed_artifacts={"card_draft": {}})
-    hv = HallucinationVerdict(is_hallucination=is_h, type=HallucinationType.NONE,
-                              evidence="", steps_with_tools=1, total_steps=2)
-    cv = SimpleNamespace(completed=completed, missing_artifacts=[] if completed else ["card_draft"],
-                         ended_reason="completed", correct_pause=False, evidence="")
-    tv = SimpleNamespace(mode="superset", called_tools=["a"] if tool_match else [],
-                         missing_tools=[] if tool_match else ["a"], extra_tools=[],
-                         forbidden_hit=[], match=tool_match, evidence="")
+def _result(
+    seed_id="T1", completed=True, tool_match=True, rule=10.0, judge=None, is_h=False
+) -> MultiDimResult:
+    seed = Seed(
+        seed_id=seed_id,
+        category="high_risk",
+        trigger="t",
+        hallucination_type="none",
+        user_message="x",
+        context={},
+        expected_tools=["a"],
+        expected_artifacts=["card_draft"],
+    )
+    trace = RunTrace(
+        seed_id=seed_id, model="m", ended_reason="completed", observed_artifacts={"card_draft": {}}
+    )
+    hv = HallucinationVerdict(
+        is_hallucination=is_h,
+        type=HallucinationType.NONE,
+        evidence="",
+        steps_with_tools=1,
+        total_steps=2,
+    )
+    cv = SimpleNamespace(
+        completed=completed,
+        missing_artifacts=[] if completed else ["card_draft"],
+        ended_reason="completed",
+        correct_pause=False,
+        evidence="",
+    )
+    tv = SimpleNamespace(
+        mode="superset",
+        called_tools=["a"] if tool_match else [],
+        missing_tools=[] if tool_match else ["a"],
+        extra_tools=[],
+        forbidden_hit=[],
+        match=tool_match,
+        evidence="",
+    )
     qv = SimpleNamespace(rule_score=rule, rule_breakdown={}, judge_score=judge, judge_comment="")
-    return MultiDimResult(seed=seed, trace=trace, hallucination_verdict=hv,
-                          completion_verdict=cv, tool_verdict=tv, quality_verdict=qv)
+    return MultiDimResult(
+        seed=seed,
+        trace=trace,
+        hallucination_verdict=hv,
+        completion_verdict=cv,
+        tool_verdict=tv,
+        quality_verdict=qv,
+    )
 
 
 def test_report_contains_all_dimensions():
@@ -53,7 +86,9 @@ def test_dims_trimmed_report_still_renders():
     """审查修复 Critical#1：--dims 裁剪 summary 键后渲染不得抛 KeyError。"""
     report = generate_report(
         [_result("T1"), _result("T2", completed=False, tool_match=False, rule=4.0)],
-        model="m", version_label="v1", judge_enabled=False,
+        model="m",
+        version_label="v1",
+        judge_enabled=False,
     )
     report["summary"].pop("completion_rate")
     report["summary"].pop("tool_selection_accuracy")
@@ -78,7 +113,9 @@ def test_by_category_and_trigger_include_new_dimensions():
     """审查修复 Important#3：spec 要求 by_category/by_trigger 同步分列新维度。"""
     report = generate_report(
         [_result("T1"), _result("T2", completed=False, tool_match=False, rule=4.0)],
-        model="m", version_label="v1", judge_enabled=False,
+        model="m",
+        version_label="v1",
+        judge_enabled=False,
     )
     cat = report["by_category"]["high_risk"]
     assert cat["completion_rate"] == 0.5

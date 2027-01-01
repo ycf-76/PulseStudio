@@ -76,6 +76,10 @@
           <ClipboardList :size="18" />
           <span>任务清单</span>
         </div>
+        <div class="mint-nav-item" id="nav-calendar" data-page="calendar" data-tooltip="内容日历" @click="goToCalendar" :class="{ 'mint-nav-active': isCalendarActive }">
+          <CalendarDays :size="18" />
+          <span>内容日历</span>
+        </div>
         <div class="mint-nav-item" data-tooltip="我的空间" @click="goToPortfolio" :class="{ 'mint-nav-active': isPortfolioActive }">
           <LayoutGrid :size="18" />
           <span>我的空间</span>
@@ -685,6 +689,7 @@ import {
   Table2,
   Search,
   Blocks,
+  CalendarDays,
   X,
   Plus,
 } from 'lucide-vue-next'
@@ -968,6 +973,7 @@ const isChatActive = computed(() => route.path === '/chat')
 const isTopicPoolActive = computed(() => route.path === '/topic-pool' || route.path.startsWith('/topic-pool/'))
 const isMyWorksActive = computed(() => route.path === '/my-works')
 const isTaskPlansActive = computed(() => route.path === '/task-plans')
+const isCalendarActive = computed(() => route.path === '/calendar')
 const isPortfolioActive = computed(() => route.path === '/portfolio' || route.path.startsWith('/portfolio/'))
 const isSkillsActive = computed(() => route.path === '/skills')
 const isHomeActive = computed(() => route.path === '/')
@@ -1423,6 +1429,10 @@ function goToMyWorks() {
 function goToTaskPlans() {
   if (route.path === '/task-plans') return
   router.push('/task-plans').catch(() => {})
+}
+function goToCalendar() {
+  if (route.path === '/calendar') return
+  router.push('/calendar').catch(() => {})
 }
 function goToPortfolio() {
   if (route.path === '/portfolio') return

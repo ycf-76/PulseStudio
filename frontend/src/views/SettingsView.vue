@@ -225,6 +225,9 @@
           <div v-else-if="activeSection === 'config'" style="color:var(--rl-text-2);">
             <ModelKeyManager />
           </div>
+          <div v-else-if="activeSection === 'obsidian'" style="color:var(--rl-text-2);">
+            <ObsidianIntegration />
+          </div>
           <div v-else-if="activeSection === 'display'" style="color:var(--rl-text-2);">
             <h3 style="margin:0 0 6px;color:#1A1A1A;font-size:14px;font-weight: 500;">流式输出速度</h3>
             <p style="margin:0 0 16px;color:#9CA3AF;font-size:13px;">调节 AI 回复的逐字显示速度。改完即时生效，无需刷新。</p>
@@ -306,6 +309,7 @@ const CreatorProfile = defineAsyncComponent(() => import('@/components/settings/
 const PlatformAccounts = defineAsyncComponent(() => import('@/components/settings/PlatformAccounts.vue'))
 const ConfigPage = defineAsyncComponent(() => import('@/components/workbench/ConfigPage.vue'))
 const ModelKeyManager = defineAsyncComponent(() => import('@/components/settings/ModelKeyManager.vue'))
+const ObsidianIntegration = defineAsyncComponent(() => import('@/components/settings/ObsidianIntegration.vue'))
 const PluginManagerInline = defineAsyncComponent(() => import('@/components/settings/PluginManagerInline.vue'))
 const PluginDetailView = defineAsyncComponent(() => import('@/components/settings/PluginDetailView.vue'))
 const SkillsManager = defineAsyncComponent(() => import('@/components/settings/SkillsManager.vue'))
@@ -585,6 +589,7 @@ const sections = [
   { key: 'plugins', label: '插件管理', desc: '管理和配置您的插件' },
   { key: 'skills', label: 'Skills 技能', desc: '管理 Skill 技能配置' },
   { key: 'config', label: '模型配置', desc: '管理 API Key，解锁更多模型' },
+  { key: 'obsidian', label: 'Obsidian', desc: '把作品与复盘沉淀进你的知识库' },
   { key: 'display', label: '显示设置', desc: '流式输出速度与渲染参数' },
 ]
 

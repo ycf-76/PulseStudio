@@ -21,6 +21,8 @@ depends_on = None
 
 
 def upgrade() -> None:
+    if "chat_sessions" not in sa.inspect(op.get_bind()).get_table_names():
+        return
     op.add_column(
         "chat_sessions",
         sa.Column("kind", sa.String(length=10), nullable=False,
@@ -57,6 +59,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if "chat_sessions" not in sa.inspect(op.get_bind()).get_table_names():
+        return
     op.drop_table("side_snapshots")
     op.drop_column("chat_sessions", "side_meta")
     op.drop_column("chat_sessions", "parent_session_id")

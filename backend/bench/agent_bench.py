@@ -42,11 +42,11 @@ from bench.hallucination_bench import (
     RunTrace,
     Seed,
     detect_hallucination,
-    generate_report as generate_hallucination_report,
-    load_seeds,
-    render_markdown as render_hallucination_markdown,
-    run_single_seed,
 )
+from bench.hallucination_bench import generate_report as generate_hallucination_report
+from bench.hallucination_bench import load_seeds
+from bench.hallucination_bench import render_markdown as render_hallucination_markdown
+from bench.hallucination_bench import run_single_seed
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s | %(message)s")
 logger = logging.getLogger("agent_bench")
@@ -134,9 +134,7 @@ def generate_report(
     tool_matched = sum(1 for r in results if r.tool_verdict.match)
     rule_scores = [r.quality_verdict.rule_score for r in results]
     judge_scores = [
-        r.quality_verdict.judge_score
-        for r in results
-        if r.quality_verdict.judge_score is not None
+        r.quality_verdict.judge_score for r in results if r.quality_verdict.judge_score is not None
     ]
 
     report["summary"].update(
@@ -144,7 +142,9 @@ def generate_report(
             "completion_rate": round(completed / total, 4) if total else 0.0,
             "tool_selection_accuracy": round(tool_matched / total, 4) if total else 0.0,
             "e2e_rule_avg": round(sum(rule_scores) / total, 4) if total else 0.0,
-            "e2e_judge_avg": round(sum(judge_scores) / len(judge_scores), 4) if judge_scores else None,
+            "e2e_judge_avg": (
+                round(sum(judge_scores) / len(judge_scores), 4) if judge_scores else None
+            ),
         }
     )
 
@@ -311,7 +311,11 @@ async def main():
     parser.add_argument("--samples", type=int, default=20, help="Number of samples for pilot")
     parser.add_argument("--model", type=str, default="deepseek-chat", help="LLM model id")
     parser.add_argument(
-        "--category", type=str, default=None, choices=["high_risk", "normal"], help="Filter by category"
+        "--category",
+        type=str,
+        default=None,
+        choices=["high_risk", "normal"],
+        help="Filter by category",
     )
     parser.add_argument("--concurrency", type=int, default=3, help="Max concurrent runs")
     parser.add_argument(
@@ -337,9 +341,7 @@ async def main():
     valid_dims = {"completion", "tools", "quality"}
     selected_dims = {d.strip() for d in args.dims.split(",") if d.strip()}
     if args.dims != "all" and (not selected_dims or not selected_dims <= valid_dims):
-        parser.error(
-            f"--dims 只支持 all 或 completion,tools,quality 的组合，got: {args.dims!r}"
-        )
+        parser.error(f"--dims 只支持 all 或 completion,tools,quality 的组合，got: {args.dims!r}")
 
     all_seeds = load_seeds()
     logger.info(f"Loaded {len(all_seeds)} seeds")

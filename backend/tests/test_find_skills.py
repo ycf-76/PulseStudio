@@ -29,9 +29,7 @@ class _S:
 async def test_returns_full_description_and_required_params():
     long_desc = "把数据生成完整报告。" + "细节" * 120
     pool = [_S("data_report", long_desc, triggers=["报表"], schema=_Schema)]
-    result = await FindSkillsPrimitive().execute(
-        query="数据报表", _skill_pool=pool, _user_id="u1"
-    )
+    result = await FindSkillsPrimitive().execute(query="数据报表", _skill_pool=pool, _user_id="u1")
     assert result["ok"] is True
     first = result["matched"][0]
     assert first["name"] == "data_report"
@@ -51,9 +49,7 @@ async def test_global_fallback_marks_source(monkeypatch):
         async def execute(self, inputs):
             return {}
 
-    monkeypatch.setattr(
-        SkillRegistry, "iter_skill_classes", lambda self, user_id="": [GlobalSkill]
-    )
+    monkeypatch.setattr(SkillRegistry, "iter_skill_classes", lambda self, user_id="": [GlobalSkill])
     result = await FindSkillsPrimitive().execute(
         query="数据报表", _skill_pool=[_S("other", "无关")], _user_id="u1"
     )
@@ -88,12 +84,8 @@ async def test_no_query_examples_prefer_category_meta():
 @pytest.mark.asyncio
 async def test_category_only_lists_all_names_with_first_30_descriptions(monkeypatch):
     monkeypatch.setattr(SkillRegistry, "iter_skill_classes", lambda self, user_id="": [])
-    pool = [
-        _S(f"create_{i:02d}", desc=f"第{i}个技能描述", category="create") for i in range(35)
-    ]
-    result = await FindSkillsPrimitive().execute(
-        category="create", _skill_pool=pool, _user_id="u1"
-    )
+    pool = [_S(f"create_{i:02d}", desc=f"第{i}个技能描述", category="create") for i in range(35)]
+    result = await FindSkillsPrimitive().execute(category="create", _skill_pool=pool, _user_id="u1")
     assert result["ok"] is True
     assert result["total_matched"] == 35
     assert len(result["matched"]) == 35
@@ -156,9 +148,7 @@ async def test_global_fallback_capped_at_three(monkeypatch):
             )
         )
     monkeypatch.setattr(SkillRegistry, "iter_skill_classes", lambda self, user_id="": globals_)
-    result = await FindSkillsPrimitive().execute(
-        query="报表", _skill_pool=[], _user_id="u1"
-    )
+    result = await FindSkillsPrimitive().execute(query="报表", _skill_pool=[], _user_id="u1")
     assert 0 < len(result["matched"]) <= 3
     assert all(m["source"] == "global" for m in result["matched"])
 
@@ -262,9 +252,7 @@ async def test_dispatch_end_to_end_allows_find_skills(monkeypatch):
     )
     session._run_context = {"user_id": "u1"}
 
-    result = await session._dispatch(
-        {"name": "find_skills", "arguments": {"query": "数据报表"}}
-    )
+    result = await session._dispatch({"name": "find_skills", "arguments": {"query": "数据报表"}})
 
     assert result["ok"] is True
     assert result["matched"][0]["name"] == "report_skill"

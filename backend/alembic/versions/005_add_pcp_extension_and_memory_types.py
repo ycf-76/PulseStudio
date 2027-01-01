@@ -26,6 +26,10 @@ depends_on = None
 def upgrade() -> None:
     conn = op.get_bind()
     insp = sa.inspect(conn)
+    # 全新库上该表由 app 启动时的 create_all 创建（已是最终 schema），
+    # 迁移阶段不存在时直接跳过，避免后续 014/017/021 重复加列。
+    if "published_content_performance" not in insp.get_table_names():
+        return
 
     existing_cols = {c["name"] for c in insp.get_columns("published_content_performance")}
     existing_indexes = {idx["name"] for idx in insp.get_indexes("published_content_performance")}

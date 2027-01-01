@@ -14,9 +14,7 @@ from capabilities.video.services.anim_config import (
 
 def test_presets_differ():
     assert (
-        PRESETS["fast"]["enter_dur"]
-        < PRESETS["normal"]["enter_dur"]
-        < PRESETS["slow"]["enter_dur"]
+        PRESETS["fast"]["enter_dur"] < PRESETS["normal"]["enter_dur"] < PRESETS["slow"]["enter_dur"]
     )
 
 
@@ -48,7 +46,7 @@ def test_style_hints_slow_and_upward():
 
 
 def test_style_hints_fast():
-    assert parse_style_hints("节奏快一点") .get("preset") == "fast"
+    assert parse_style_hints("节奏快一点").get("preset") == "fast"
 
 
 def test_unparseable_hints_return_empty():

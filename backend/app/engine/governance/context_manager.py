@@ -78,6 +78,11 @@ class ContextManager:
         """设置 Layer 1: System Prompt（永不压缩）。"""
         self._system_prompt = prompt
 
+    @property
+    def system_prompt(self) -> str:
+        """当前已设置的 system prompt（空串表示尚未设置）。"""
+        return self._system_prompt
+
     def set_world_state_baseline(self, snapshot: dict[str, Any] | None) -> None:
         """设置上一轮的 WorldState 快照（用于 diff）。
 

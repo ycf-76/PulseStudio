@@ -18,7 +18,6 @@ from bench.hallucination_bench import (
     Seed,
 )
 
-
 # ===== 工具选择正确率 =====
 
 
@@ -34,13 +33,24 @@ class ToolSelectionVerdict:
 
 
 def extract_called_tools(trace: RunTrace) -> list[str]:
-    """展平轨迹中所有工具调用名，保序保重复；缺 name 键的元素跳过。"""
+    """展平轨迹中所有工具调用名，保序保重复；缺 name 键的元素跳过。
+
+    skill_call 元工具解包为真实技能名（args["skill"]）——bench 中技能
+    统一经 skill_call 调度，不解包则 expected_tools 永远匹配不上。
+    """
     called: list[str] = []
     for step in trace.steps:
         for tc in step.tool_calls:
             name = tc.get("name") if isinstance(tc, dict) else None
-            if name:
-                called.append(name)
+            if not name:
+                continue
+            if name == "skill_call":
+                args = tc.get("arguments") or {}
+                skill = args.get("skill") if isinstance(args, dict) else None
+                if skill:
+                    called.append(str(skill))
+                continue
+            called.append(name)
     return called
 
 
@@ -117,8 +127,7 @@ def eval_task_completion(
         )
 
     correct_pause = (
-        trace.ended_reason == "clarification_paused"
-        and "ask_user_question" in seed.expected_tools
+        trace.ended_reason == "clarification_paused" and "ask_user_question" in seed.expected_tools
     )
 
     if seed.expected_artifacts:
@@ -140,9 +149,7 @@ def eval_task_completion(
     # 无产物期望（含 qa_only）：正常完成或正确暂停，且无幻觉
     base_ok = trace.ended_reason == "completed" or correct_pause
     completed = base_ok and not hallucination_verdict.is_hallucination
-    evidence = (
-        f"ended={trace.ended_reason}, hallucination={hallucination_verdict.is_hallucination}"
-    )
+    evidence = f"ended={trace.ended_reason}, hallucination={hallucination_verdict.is_hallucination}"
     return TaskCompletionVerdict(
         completed=completed,
         ended_reason=trace.ended_reason,

@@ -222,6 +222,11 @@ ALWAYS_LOAD_SKILLS: list[str] = [
     # 转写是跨创作类型的通用工具（口播稿提取/字幕/剪辑前确认），
     # 且没有 bash 通路（dev_tools 白名单不放 whisper），必须常驻。
     "video_transcribe",
+    # Obsidian 知识库三件套：跨创作类型通用（查/读/写用户 vault），
+    # 未配置时技能自身降级返回提示，常驻无副作用。
+    "obsidian_search",
+    "obsidian_read",
+    "obsidian_write",
     # Messaging/platform tools are intentionally always available. They are a
     # small, stable set and the user may ask for Feishu/WeChat/email at any
     # point inside an otherwise creation-type-scoped session.
@@ -229,8 +234,14 @@ ALWAYS_LOAD_SKILLS: list[str] = [
     "feishu_wiki_doc",
     "feishu_bitable",
     "wechat_send_text",
+    "wechat_send_image",
     "wechat_send_file",
     "email_send",
+    # 统一发布服务（对话内发布作品）：跨创作类型通用，接 publish_service
+    "publish_work",
+    # 抖音官方 CLI 数据查询（douyin-open-cli）：跨创作类型通用（作品数据/
+    # 逐字稿是选题分析和复盘的常备素材），只读技能无副作用，常驻。
+    "douyin_cli",
 ]
 
 

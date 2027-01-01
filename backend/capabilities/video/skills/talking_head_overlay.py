@@ -26,7 +26,6 @@ from contextlib import asynccontextmanager
 from enum import Enum
 from pathlib import Path
 from typing import Any
-
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -968,8 +967,7 @@ def _build_layers_cmd(
             elif ly_type == "component":
                 # MP4 片段延迟起播 + 门控（末帧 eof_action=repeat 常驻）
                 parts.append(
-                    f"[{g}:v]setpts=PTS+{tg:.2f}/TB,format=rgba,setsar=1,"
-                    f"fps={fps}[ly{g}]"
+                    f"[{g}:v]setpts=PTS+{tg:.2f}/TB,format=rgba,setsar=1," f"fps={fps}[ly{g}]"
                 )
             else:
                 parts.append(
@@ -984,11 +982,7 @@ def _build_layers_cmd(
                     # 揭示/计数/组件层：x,y0 为静态锚点（无滑落表达式）
                     parts.append(
                         f"[{base}][ly{g}]overlay={x0}:{y0}"
-                        + (
-                            f":enable='gte(t\\,{tg:.2f})'"
-                            if ly_type == "component"
-                            else ""
-                        )
+                        + (f":enable='gte(t\\,{tg:.2f})'" if ly_type == "component" else "")
                         + f"[{out}]"
                     )
                 else:
@@ -1024,9 +1018,12 @@ def _build_layers_cmd(
                 # 帧序列输入（f_%04d.png，帧率=fps，时长=页 e_i）
                 frames_dir = Path(ly["frames_dir"])
                 cmd += [
-                    "-framerate", str(fps),
-                    "-t", f"{ei:.2f}",
-                    "-i", (frames_dir / "f_%04d.png").as_posix(),
+                    "-framerate",
+                    str(fps),
+                    "-t",
+                    f"{ei:.2f}",
+                    "-i",
+                    (frames_dir / "f_%04d.png").as_posix(),
                 ]
             elif ly_type == "component":
                 # 组件片段输入（无 -loop；setpts 延迟起播）
@@ -2076,16 +2073,36 @@ class TalkingHeadOverlaySkill(Skill):
                 for p in sfx_paths:
                     cmd += ["-i", str(p)]
                 cmd += [
-                    "-filter_complex", ";".join(sfx_parts),
-                    "-map", "0:v", "-map", sfx_label,
-                    "-c:v", "copy", "-c:a", "aac", "-shortest",
+                    "-filter_complex",
+                    ";".join(sfx_parts),
+                    "-map",
+                    "0:v",
+                    "-map",
+                    sfx_label,
+                    "-c:v",
+                    "copy",
+                    "-c:a",
+                    "aac",
+                    "-shortest",
                     str(final_path),
                 ]
             else:
                 cmd = [
-                    "ffmpeg", "-y", "-i", str(slides_mp4), "-i", str(audio),
-                    "-map", "0:v", "-map", "1:a",
-                    "-c:v", "copy", "-c:a", "aac", "-shortest",
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    str(slides_mp4),
+                    "-i",
+                    str(audio),
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                    "-c:v",
+                    "copy",
+                    "-c:a",
+                    "aac",
+                    "-shortest",
                     str(final_path),
                 ]
             from capabilities.video.skills.smart_cut import _run_ffmpeg

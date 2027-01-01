@@ -29,7 +29,16 @@ def upgrade() -> None:
         sa.Column("provider", sa.String(32), nullable=False),
         sa.Column("encrypted_api_key", sa.Text, nullable=False),
         sa.Column("custom_base_url", sa.String(512), nullable=False, server_default=""),
-        sa.Column("custom_models", sa.Text, nullable=False, server_default="[]"),
+        sa.Column(
+            "custom_models",
+            sa.Text,
+            nullable=False,
+            server_default=(
+                sa.text("('[]')")
+                if op.get_bind().dialect.name == "mysql"
+                else "[]"
+            ),
+        ),
         sa.Column("is_active", sa.Boolean, nullable=False, server_default="1"),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now()),
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now()),

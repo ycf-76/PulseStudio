@@ -20,6 +20,9 @@ depends_on = None
 
 
 def upgrade() -> None:
+    insp = sa.inspect(op.get_bind())
+    if "published_content_performance" not in insp.get_table_names():
+        return
     with op.batch_alter_table("published_content_performance") as batch_op:
         batch_op.alter_column(
             "workflow_id", existing_type=sa.String(26), nullable=True
@@ -27,6 +30,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    insp = sa.inspect(op.get_bind())
+    if "published_content_performance" not in insp.get_table_names():
+        return
     with op.batch_alter_table("published_content_performance") as batch_op:
         batch_op.alter_column(
             "workflow_id", existing_type=sa.String(26), nullable=False

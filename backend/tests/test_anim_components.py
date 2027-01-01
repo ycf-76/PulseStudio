@@ -29,8 +29,7 @@ def test_validate_params_unknown_component():
 def test_validate_params_ok():
     errs = validate_params(
         "curve_draw",
-        {"points": [[100, 500], [600, 300]], "color": "#7C5CFF",
-         "width": 4, "speed": 1.0},
+        {"points": [[100, 500], [600, 300]], "color": "#7C5CFF", "width": 4, "speed": 1.0},
     )
     assert errs == []
 
@@ -44,8 +43,12 @@ async def test_render_clip_smoke(tmp_path):
     out = tmp_path / "curve.mp4"
     clip = await render_component_clip(
         "curve_draw",
-        {"points": [[100, 500], [600, 300], [1100, 400]],
-         "color": "#7C5CFF", "width": 4, "speed": 1.0},
+        {
+            "points": [[100, 500], [600, 300], [1100, 400]],
+            "color": "#7C5CFF",
+            "width": 4,
+            "speed": 1.0,
+        },
         out,
         width=1920,
         height=1080,

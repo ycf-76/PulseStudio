@@ -69,6 +69,16 @@ skills = [
     "capabilities.video.skills.meme_render",
     "capabilities.video.skills.tts2",
     "capabilities.video.skills.video_transcribe",
+    "capabilities.video.skills.knowledge_demo",
+    "capabilities.video.skills.production_recall",
+]
+
+# ─── Obsidian 能力包 ────────────────────────────────
+[obsidian]
+enabled = true
+description = "Obsidian 知识库工具层：vault 全文搜索 / 笔记读写（走用户级 Local REST API 配置）"
+skills = [
+    "capabilities.obsidian.skills.obsidian_vault",
 ]
 
 # ─── 消息平台能力包 ────────────────────────────────
@@ -77,11 +87,21 @@ enabled = true
 description = "飞书 / 微信 / 邮件消息发送与文件操作"
 skills = [
     "capabilities.messaging.skills.wechat_send_text",
+    "capabilities.messaging.skills.wechat_send_image",
     "capabilities.messaging.skills.wechat_send_file",
     "capabilities.messaging.skills.feishu_file_ops",
     "capabilities.messaging.skills.feishu_wiki_doc",
     "capabilities.messaging.skills.feishu_bitable",
     "capabilities.messaging.skills.email_send",
+    "capabilities.messaging.skills.publish_work",
+]
+
+# ─── 抖音官方 CLI 能力包 ────────────────────────────
+[douyin]
+enabled = true
+description = "抖音官方 CLI（douyin-open-cli）只读数据：作品列表 / 官方逐字稿 / 授权状态"
+skills = [
+    "capabilities.douyin.skills.douyin_cli",
 ]
 
 # ─── 文案能力包 ────────────────────────────────────

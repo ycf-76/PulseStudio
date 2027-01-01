@@ -173,7 +173,9 @@ def validate_timeline(tl: dict) -> list[str]:
     if "params" in tl and not isinstance(tl["params"], dict):
         errs.append(f"params 应为对象(dict)，实际为 {type(tl['params']).__name__}")
 
-    beat_ids = {b["id"] for b in tl.get("beats", []) if isinstance(b, dict) and isinstance(b.get("id"), str)}
+    beat_ids = {
+        b["id"] for b in tl.get("beats", []) if isinstance(b, dict) and isinstance(b.get("id"), str)
+    }
     if "order" in tl:
         order = tl["order"]
         if not isinstance(order, list) or not all(isinstance(x, str) for x in order):
@@ -187,9 +189,7 @@ def validate_timeline(tl: dict) -> list[str]:
 
     for i, beat in enumerate(tl.get("beats", []) if isinstance(tl.get("beats"), list) else []):
         if isinstance(beat, dict) and "params" in beat and not isinstance(beat["params"], dict):
-            errs.append(
-                f"beats[{i}].params 应为对象(dict)，实际为 {type(beat['params']).__name__}"
-            )
+            errs.append(f"beats[{i}].params 应为对象(dict)，实际为 {type(beat['params']).__name__}")
 
     return errs
 

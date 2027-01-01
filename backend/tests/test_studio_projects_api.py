@@ -28,8 +28,22 @@ _TL = {
         {"start": 2.0, "end": 4.0, "text": "第二句", "words": []},
     ],
     "beats": [
-        {"id": "b1", "t_start": 0.0, "t_end": 2.0, "title": "a", "visual_task": "x", "triggers": []},
-        {"id": "b2", "t_start": 2.0, "t_end": 4.0, "title": "b", "visual_task": "y", "triggers": []},
+        {
+            "id": "b1",
+            "t_start": 0.0,
+            "t_end": 2.0,
+            "title": "a",
+            "visual_task": "x",
+            "triggers": [],
+        },
+        {
+            "id": "b2",
+            "t_start": 2.0,
+            "t_end": 4.0,
+            "title": "b",
+            "visual_task": "y",
+            "triggers": [],
+        },
     ],
 }
 
@@ -141,7 +155,11 @@ async def test_export_publishes_media_artifact(client, monkeypatch, tmp_path):
         final = Path(ws_["exports"]) / "v1" / "final.mp4"
         final.parent.mkdir(parents=True, exist_ok=True)
         final.write_bytes(b"exported")
-        return {"version": 1, "video_path": str(final), "snapshot_path": str(final) .replace("final.mp4", "timeline.snapshot.json")}
+        return {
+            "version": 1,
+            "video_path": str(final),
+            "snapshot_path": str(final).replace("final.mp4", "timeline.snapshot.json"),
+        }
 
     monkeypatch.setattr(studio_projects.sp, "export_project", fake_export)
     r = await client.post(

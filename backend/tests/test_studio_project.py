@@ -24,8 +24,22 @@ def _make_ws_with_timeline(film_id: str, tmp_path):
             {"start": 1.0, "end": 2.0, "text": "第二句", "words": []},
         ],
         "beats": [
-            {"id": "b1", "t_start": 0.0, "t_end": 1.0, "title": "a", "visual_task": "x", "triggers": []},
-            {"id": "b2", "t_start": 1.0, "t_end": 2.0, "title": "b", "visual_task": "y", "triggers": []},
+            {
+                "id": "b1",
+                "t_start": 0.0,
+                "t_end": 1.0,
+                "title": "a",
+                "visual_task": "x",
+                "triggers": [],
+            },
+            {
+                "id": "b2",
+                "t_start": 1.0,
+                "t_end": 2.0,
+                "title": "b",
+                "visual_task": "y",
+                "triggers": [],
+            },
         ],
     }
     save_timeline(ws, tl)
@@ -73,7 +87,9 @@ def test_load_source_reads_source_json(tmp_path):
     ws, _ = _make_ws_with_timeline("proj_src1", tmp_path)
     src = ws["inputs"] / "src.mp4"
     _make_aac_source(src)
-    (ws["analysis"] / "source.json").write_text(json.dumps({"video_path": str(src)}), encoding="utf-8")
+    (ws["analysis"] / "source.json").write_text(
+        json.dumps({"video_path": str(src)}), encoding="utf-8"
+    )
     assert load_source(ws) == str(src)
 
 
@@ -85,7 +101,9 @@ def test_render_beat_fragment_and_cache_key(tmp_path):
     _make_scene(ws)
     src = ws["inputs"] / "src.mp4"
     _make_aac_source(src)
-    (ws["analysis"] / "source.json").write_text(json.dumps({"video_path": str(src)}), encoding="utf-8")
+    (ws["analysis"] / "source.json").write_text(
+        json.dumps({"video_path": str(src)}), encoding="utf-8"
+    )
 
     frag = render_beat(ws, tl, "b1")
     assert frag.is_file() and frag.name == "beat_b1.mp4"

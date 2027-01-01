@@ -159,13 +159,13 @@ def test_production_entrypoints_inject_core_skill_names():
     from app.engine.reactor import session as session_mod
 
     router_src = Path(reactor_router_mod.__file__).read_text(encoding="utf-8")
-    assert router_src.count("core_skill_names=list(ALWAYS_LOAD_SKILLS)") == 2, (
-        "reactor_run 与 reactor_stream 都必须注入 ALWAYS_LOAD_SKILLS"
-    )
+    assert (
+        router_src.count("core_skill_names=list(ALWAYS_LOAD_SKILLS)") == 2
+    ), "reactor_run 与 reactor_stream 都必须注入 ALWAYS_LOAD_SKILLS"
     session_src = Path(session_mod.__file__).read_text(encoding="utf-8")
-    assert "core_skill_names=self._core_skill_names" in session_src, (
-        "spawn_agent 子会话必须透传父会话的常驻技能名单"
-    )
+    assert (
+        "core_skill_names=self._core_skill_names" in session_src
+    ), "spawn_agent 子会话必须透传父会话的常驻技能名单"
 
 
 # ---------------------------------------------------------------------------

@@ -51,6 +51,10 @@ class PublishRequest(BaseModel):
     auto_submit: bool = Field(
         default=False, description="true=填写后自动点发布；false=半自动只填写"
     )
+    workflow_id: str | None = Field(
+        default=None, description="关联的创作会话/工作流 ID（用于发布表现归因）"
+    )
+    topic: str | None = Field(default=None, description="选题（不传则用标题）")
 
 
 async def _resolve_account(
@@ -69,15 +73,6 @@ async def _resolve_account(
 
 
 async def _publish(platform: str, body: PublishRequest, user_id: str) -> dict[str, Any]:
-    from app.config import get_settings
-
-    if not get_settings().automation_enabled:
-        raise HTTPException(
-            403,
-            "平台自动化已全局关闭（automation_enabled=false）。"
-            "自动发文存在平台风控风险，如需人工操作请显式开启后再试。",
-        )
-
     label = _PLATFORM_LABELS.get(platform, platform)
     await _resolve_account(body.account_id, platform, user_id)
 
@@ -88,16 +83,28 @@ async def _publish(platform: str, body: PublishRequest, user_id: str) -> dict[st
     if body.cover_image_base64:
         images.insert(0, body.cover_image_base64)
 
-    from capabilities.messaging.services.platform_publisher import publish_to_platform
+    from app.services import publish_service
 
-    result = await publish_to_platform(
-        platform=platform,
-        title=body.title,
-        content=body.content,
-        tags=[],
-        images_base64=images,
-        auto_submit=body.auto_submit,
-    )
+    try:
+        result = await publish_service.publish_work(
+            user_id=user_id,
+            platform=platform,
+            title=body.title,
+            content=body.content,
+            tags=[],
+            images_base64=images,
+            auto_submit=body.auto_submit,
+            account_id=body.account_id,
+            workflow_id=body.workflow_id,
+            topic=body.topic,
+            source="web",
+        )
+    except publish_service.AutomationDisabledError as e:
+        raise HTTPException(
+            403,
+            "平台自动化已全局关闭（automation_enabled=false）。"
+            "自动发文存在平台风控风险，如需人工操作请显式开启后再试。",
+        ) from e
 
     status = result.get("status", "failed")
     if status == "submitted":

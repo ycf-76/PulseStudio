@@ -147,3 +147,26 @@ def mark_loop_state_expired(path: str) -> None:
         save_loop_state(state, path)
     except Exception:
         pass
+
+
+def cleanup_expired_loop_states(max_age_seconds: int | None = None) -> int:
+    """删除超过 TTL 的 `loop_*` 状态文件，返回删除数量。
+
+    只处理状态目录下的 `loop_*` 普通文件；用户不确认的暂停态此前会永久
+    留盘（文件里是完整 messages），这里按 mtime 定期回收。
+    """
+    if not _STATE_DIR.is_dir():
+        return 0
+    ttl = _STATE_TTL_SECONDS if max_age_seconds is None else max(0, max_age_seconds)
+    cutoff = time.time() - ttl
+    removed = 0
+    for path in _STATE_DIR.glob("loop_*"):
+        try:
+            if path.is_file() and path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+        except OSError:
+            continue
+    if removed:
+        logger.info(f"[loop_state] cleaned {removed} expired state files")
+    return removed

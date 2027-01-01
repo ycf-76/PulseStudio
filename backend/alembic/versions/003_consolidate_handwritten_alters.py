@@ -28,8 +28,22 @@ branch_labels = None
 depends_on = None
 
 
+def _ensure_topic_pool_table(conn) -> None:
+    """全新库上该表可能尚未创建（历史上由 main.py 的 create_all 兜底）。
+
+    用当前 ORM 模型建表；随后 003 的 add_column 会因列已存在而全部跳过。
+    """
+    insp = sa.inspect(conn)
+    if "topic_pool_items" in insp.get_table_names():
+        return
+    from app.db.models import TopicPoolItem
+
+    TopicPoolItem.__table__.create(bind=conn, checkfirst=True)
+
+
 def upgrade() -> None:
     conn = op.get_bind()
+    _ensure_topic_pool_table(conn)
     insp = sa.inspect(conn)
 
     existing_cols = {c["name"] for c in insp.get_columns("topic_pool_items")}

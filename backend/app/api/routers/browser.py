@@ -459,6 +459,10 @@ class PublishSubmitRequest(BaseModel):
     auto_submit: bool = Field(
         default=False, description="是否自动点击发布按钮（默认半自动，只填写不提交）"
     )
+    workflow_id: str | None = Field(
+        default=None, description="关联的创作会话/工作流 ID（用于发布表现归因）"
+    )
+    topic: str | None = Field(default=None, description="选题（不传则用标题）")
 
 
 @router.post("/publish/submit")
@@ -479,7 +483,6 @@ async def publish_submit(
     全自动模式：填写 + 点击发布一步完成
     """
     from app.config import get_settings
-    from capabilities.messaging.services.platform_publisher import publish_to_platform
 
     if not get_settings().automation_enabled:
         raise HTTPException(
@@ -492,61 +495,29 @@ async def publish_submit(
     if platform not in PUBLISHER_URLS:
         raise HTTPException(400, f"不支持的平台: {platform}（支持: {', '.join(PUBLISHER_URLS)}）")
 
-    all_images_base64 = list(body.images_base64)
+    from app.services import publish_service
 
-    if body.images_urls:
-        import httpx
-
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-            for img_url in body.images_urls:
-                if not img_url:
-                    continue
-                try:
-                    resp = await client.get(img_url)
-                    if resp.status_code == 200:
-                        b64 = base64.b64encode(resp.content).decode("ascii")
-                        all_images_base64.append(b64)
-                except Exception as e:
-                    logger.warning(f"failed to download image {img_url}: {e}")
-
-    if body.page_htmls:
-        try:
-            from playwright.async_api import async_playwright
-
-            async with async_playwright() as pw:
-                browser = await pw.chromium.launch(
-                    headless=True, args=["--no-sandbox", "--disable-gpu"]
-                )
-                ctx = await browser.new_context(viewport={"width": 1080, "height": 1440})
-                for i, html_content in enumerate(body.page_htmls):
-                    if not html_content:
-                        continue
-                    try:
-                        page = await ctx.new_page()
-                        await page.set_content(html_content, wait_until="load", timeout=10000)
-                        await asyncio.sleep(0.3)
-                        shot_bytes = await page.screenshot(type="jpeg", quality=90, full_page=False)
-                        b64 = base64.b64encode(shot_bytes).decode("ascii")
-                        all_images_base64.append(b64)
-                        await page.close()
-                    except Exception as e:
-                        logger.warning(f"failed to render page_html {i}: {e}")
-                await ctx.close()
-                await browser.close()
-        except ImportError:
-            logger.warning("playwright not available for HTML rendering, skipping page_htmls")
-        except Exception as e:
-            logger.warning(f"page_htmls rendering failed: {e}")
-
-    result = await publish_to_platform(
-        platform=platform,
-        title=body.title,
-        content=body.content,
-        tags=body.tags,
-        images_base64=all_images_base64,
-        auto_submit=body.auto_submit,
-    )
-    return result
+    try:
+        return await publish_service.publish_work(
+            user_id=user,
+            platform=platform,
+            title=body.title,
+            content=body.content,
+            tags=body.tags,
+            images_base64=body.images_base64,
+            images_urls=body.images_urls,
+            page_htmls=body.page_htmls,
+            auto_submit=body.auto_submit,
+            workflow_id=body.workflow_id,
+            topic=body.topic,
+            source="web",
+        )
+    except publish_service.AutomationDisabledError as e:
+        raise HTTPException(
+            403,
+            "平台自动化已全局关闭（automation_enabled=false）。"
+            "自动发文存在平台风控风险，如需人工操作请显式开启后再试。",
+        ) from e
 
 
 # ---------------------------------------------------------------------------

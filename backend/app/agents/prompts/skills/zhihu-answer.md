@@ -7,6 +7,7 @@ description: >-
   区别：那个发**专栏文章**（zhuanlan），本 SKILL 专发**问答区的回答**；回答内容写作用制作层 SKILL
   （novel-writer / copywriting）。
 node_type: publish
+enabled: false
 ---
 
 # skill-zhihu-answer（发布层 · 知乎问答回答）

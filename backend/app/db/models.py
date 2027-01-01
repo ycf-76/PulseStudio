@@ -210,14 +210,18 @@ class FeishuOAuthState(Base):
 
 
 class TopicPoolItem(Base):
-    """选题池条目：来自 HackerNews/Reddit/tavily 等非小红书平台的内容。
+    """选题池内容表：来自 HackerNews/Reddit/tavily/小红书等平台的共享内容。
 
-    工作流 search 节点搜索小红书时，后台 fire-and-forget 抓取其他平台
-    内容存入此表，供用户在选题池页面浏览、筛选、收藏、一键发起新工作流。
+    v9 共享内容域：一条内容全站只存一份，所有用户共享同一批内容。
+    收藏/浏览/隐藏等用户私有状态拆到 TopicPoolUserState，
+    本表只保留与「内容本身」相关的字段（含全站共享的 AI 摘要）。
+    is_favorited / view_count 两个旧列仅为存量回填保留，业务读写不再使用。
     """
 
     __tablename__ = "topic_pool_items"
     __table_args__ = (
+        Index("ix_topic_pool_owner_user_id", "owner_user_id"),
+        Index("ix_topic_pool_owner_created", "owner_user_id", "created_at"),
         Index("ix_topic_pool_platform", "platform"),
         Index("ix_topic_pool_source_keyword", "source_keyword"),
         Index("ix_topic_pool_is_favorited", "is_favorited"),
@@ -227,6 +231,11 @@ class TopicPoolItem(Base):
     )
 
     id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
+    # 共享内容域下改为「首次抓取者」，仅作溯源，不参与任何查询过滤。
+    # 空串仅出现在历史存量数据上，启动时由 ownership 迁移回填。
+    owner_user_id: Mapped[str] = mapped_column(
+        String(128), default="", server_default="", nullable=False
+    )
     platform: Mapped[str] = mapped_column(String(32), nullable=False)
     content_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     title: Mapped[str] = mapped_column(String(500), nullable=False)
@@ -242,6 +251,8 @@ class TopicPoolItem(Base):
     cover_img: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     images: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     source_keyword: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # 历史遗留列：v9 起收藏/浏览已迁到 TopicPoolUserState，本列仅供启动时
+    # 一次性回填存量数据使用，读写逻辑不再依赖它（保留列避免破坏存量表结构）。
     is_favorited: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     raw: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
@@ -263,12 +274,53 @@ class TopicPoolItem(Base):
     # ai_summary_generated_at：AI 摘要生成时间，用于判断是否需要重新生成
     tags: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     ai_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 历史遗留列（同 is_favorited）：仅用于存量回填，读写逻辑走用户态表。
     view_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     ai_summary_generated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class TopicPoolUserState(Base):
+    """选题池用户态：把「内容」与「用户对内容的状态」拆开存。
+
+    共享域改造后 topic_pool_items 是全站共享的内容表（一条内容只有一份），
+    收藏/浏览/隐藏这些只属于某个用户的状态改存本表：
+    - is_favorited：是否收藏
+    - view_count：详情页浏览次数
+    - is_hidden：是否从「我的选题池」移除（不物理删除公共内容）
+    - last_interacted_at：最近交互时间，供推荐做行为时间衰减
+
+    复合主键 (user_id, item_id)：一个用户对一条内容最多一行状态。
+    """
+
+    __tablename__ = "topic_pool_user_states"
+    __table_args__ = (
+        Index("ix_topic_pool_states_item", "item_id"),
+        Index("ix_topic_pool_states_user_fav", "user_id", "is_favorited"),
+        Index("ix_topic_pool_states_user_hidden", "user_id", "is_hidden"),
+    )
+
+    user_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    item_id: Mapped[str] = mapped_column(String(26), primary_key=True)
+    # 三个状态列都带库级默认值：存量回填走 raw INSERT ... SELECT，
+    # 不经过 Python 侧 default，缺省值缺失会被 MySQL 严格模式拒绝（1364）。
+    is_favorited: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
+    view_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    is_hidden: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
+    last_interacted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 # ===== 用户级智能体记忆（跨工作流长期记忆）=====
@@ -311,6 +363,15 @@ class AgentMemory(Base):
     __table_args__ = (
         Index("ix_agent_memories_user_id", "user_id"),
         Index("ix_agent_memories_user_type", "user_id", "memory_type"),
+        # 唯一索引是 upsert 的前提：MySQL ON DUPLICATE KEY / SQLite ON CONFLICT
+        # 都需要它，否则每次写入都会新增一行（历史数据曾重复 65 行/key）。
+        Index(
+            "uq_agent_memories_user_type_key",
+            "user_id",
+            "memory_type",
+            "memory_key",
+            unique=True,
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
@@ -524,14 +585,21 @@ class ChatMessage(Base):
     """Chat 消息（一条消息可选关联一个 workflow）。"""
 
     __tablename__ = "chat_messages"
-    __table_args__ = (Index("ix_chat_messages_session_id", "session_id"),)
+    __table_args__ = (
+        Index("ix_chat_messages_session_id", "session_id"),
+        # 会话历史按 (created_at, id) 倒序取最近 N 条；同秒写入用 id 稳定排序。
+        Index("ix_chat_messages_session_created", "session_id", "created_at", "id"),
+    )
 
     id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
     session_id: Mapped[str] = mapped_column(
         String(26), ForeignKey("chat_sessions.id", ondelete="CASCADE"), nullable=False
     )
     role: Mapped[str] = mapped_column(String(20), nullable=False)  # user / assistant / system
-    content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # MySQL 的 Text 上限 64KB，长文案/口播稿会写库失败；与 ChatFile 一致改用 LONGTEXT。
+    content: Mapped[str] = mapped_column(
+        Text().with_variant(LONGTEXT(), "mysql"), nullable=False, default=""
+    )
     # agent_meta 存 workflow_id / intent / workflow_status / steps 等，与 PRD v2 的
     # ChatMessage.agentMeta 对齐，工作流关系通过 agent_meta.workflow_id 间接建立。
     agent_meta: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
@@ -724,6 +792,8 @@ class TaskItem(Base):
     day_index: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     topic: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     keyword: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    work_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    platform: Mapped[str | None] = mapped_column(String(32), nullable=True)
     plan_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     status: Mapped[TaskItemStatus] = mapped_column(
         Enum(
@@ -1042,3 +1112,64 @@ class CredentialAuditLog(Base):
     user_agent: Mapped[str] = mapped_column(String(256), default="", nullable=False)
     detail: Mapped[str] = mapped_column(String(512), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ObsidianUserConfig(Base):
+    """用户级 Obsidian Local REST API 连接配置（按用户各一套 vault）。
+
+    安全约定：API Key 以 AES-GCM 加密入库（AAD = user_id:obsidian），
+    任何接口不得把明文 Key 回传前端。
+    目录字段为 vault 内相对路径（相对于 vault 根）。
+    """
+
+    __tablename__ = "obsidian_user_configs"
+    __table_args__ = (Index("ix_obs_conf_user_id", "user_id", unique=True),)
+
+    id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
+    user_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    base_url: Mapped[str] = mapped_column(
+        String(256), default="https://127.0.0.1:27124", nullable=False
+    )
+    encrypted_api_key: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    # insecure=True 表示走 http://127.0.0.1:27123（插件 Insecure Mode）
+    insecure: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    works_dir: Mapped[str] = mapped_column(String(256), default="PulseStudio/作品", nullable=False)
+    topics_dir: Mapped[str] = mapped_column(String(256), default="PulseStudio/选题", nullable=False)
+    review_dir: Mapped[str] = mapped_column(String(256), default="PulseStudio/复盘", nullable=False)
+    attachments_dir: Mapped[str] = mapped_column(
+        String(256), default="PulseStudio/附件", nullable=False
+    )
+    ingest_dir: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class ObsidianSyncRecord(Base):
+    """Obsidian 出站同步记录：pulse_id ↔ 源记录映射 + 幂等与附件去重依据。
+
+    perf_id 存源记录 id（work → PublishedContentPerformance.id，
+    topic → TopicPoolItem.id）；pulse_id 是笔记 frontmatter 中的稳定标识，
+    重同步按 (perf_id, note_type) 命中同一 pulse_id 走更新而非新建文件。
+    perf_snapshot 存附件相对路径 → SHA256，用于 hash 去重（内容未变不重传）。
+    """
+
+    __tablename__ = "obsidian_sync_records"
+    __table_args__ = (
+        Index("ix_obs_sync_perf_id", "perf_id"),
+        Index("ix_obs_sync_user_id", "user_id"),
+        Index("ix_obs_sync_perf_type", "perf_id", "note_type", unique=True),
+    )
+
+    pulse_id: Mapped[str] = mapped_column(String(26), primary_key=True, default=generate_ulid)
+    user_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    perf_id: Mapped[str] = mapped_column(String(26), nullable=False)
+    note_type: Mapped[str] = mapped_column(String(16), default="work", nullable=False)
+    note_path: Mapped[str] = mapped_column(String(512), default="", nullable=False)
+    attachments: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="synced", nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    perf_snapshot: Mapped[dict | None] = mapped_column(JSONB, nullable=True)

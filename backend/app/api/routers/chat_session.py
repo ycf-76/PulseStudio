@@ -29,6 +29,24 @@ class UpdateSessionRequest(BaseModel):
     title: str | None = None
 
 
+# 公开 POST /messages 的 agent_meta 是客户端可写数据；这些服务端字段若被
+# 伪造会在下一轮被提升为 system 指令（如 _server_trace）或篡改摘要游标。
+_CLIENT_FORBIDDEN_META_KEYS = frozenset(
+    {"trace", "conversation_summary", "summarized_until_id", "summarized_count"}
+)
+
+
+def _sanitize_client_agent_meta(meta: dict | None) -> dict | None:
+    """剥离客户端提交的服务端保留字段；下划线前缀全部视为服务端保留。"""
+    if not isinstance(meta, dict):
+        return meta
+    return {
+        key: value
+        for key, value in meta.items()
+        if key not in _CLIENT_FORBIDDEN_META_KEYS and not str(key).startswith("_")
+    }
+
+
 async def _require_owned_session(session_id: str, user_id: str) -> None:
     """会话归属闸门：不存在或不属于当前用户一律 404。
 
@@ -77,10 +95,20 @@ async def update_session(
 @router.get("/{session_id}/messages")
 async def list_messages(
     session_id: str,
+    limit: int = 200,
+    role: str | None = None,
+    after_id: str | None = None,
+    include_system: bool = False,
     user_id: str = Depends(get_current_user),
 ) -> StandardResponse[list]:
     await _require_owned_session(session_id, user_id)
-    data = await chat_session.list_messages(session_id)
+    data = await chat_session.list_messages(
+        session_id,
+        limit=max(1, min(int(limit), 500)),
+        after_id=after_id or None,
+        role=role or None,
+        include_system=include_system,
+    )
     return StandardResponse(data=data)
 
 
@@ -102,7 +130,7 @@ async def add_message(
         session_id,
         payload.role,
         payload.content,
-        payload.agent_meta,
+        _sanitize_client_agent_meta(payload.agent_meta),
         owner_id=user_id,
     )
     if data is None:

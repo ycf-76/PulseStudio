@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 _SOFFICE_TIMEOUT = 120  # 转换超时秒
-_RENDER_SCALE = 2.0     # PDF → PNG 渲染倍率（2x 1920x1080 对齐）
+_RENDER_SCALE = 2.0  # PDF → PNG 渲染倍率（2x 1920x1080 对齐）
 
 _SOFFICE_CANDIDATES = [
     "soffice",
@@ -46,8 +46,7 @@ def pptx_to_pdf(src: Path, out_dir: Path) -> Path:
         raise RuntimeError("soffice not found")
     out_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(
-        [soffice, "--headless", "--convert-to", "pdf",
-         "--outdir", str(out_dir), str(src)],
+        [soffice, "--headless", "--convert-to", "pdf", "--outdir", str(out_dir), str(src)],
         check=True,
         timeout=_SOFFICE_TIMEOUT,
         capture_output=True,
@@ -95,9 +94,7 @@ def pptx_to_slides(src: Path) -> dict[str, Any]:
             if not shape.has_text_frame:
                 continue
             text = "\n".join(
-                para.text.strip()
-                for para in shape.text_frame.paragraphs
-                if para.text.strip()
+                para.text.strip() for para in shape.text_frame.paragraphs if para.text.strip()
             )
             if not text:
                 continue
@@ -155,8 +152,7 @@ def import_ppt(
             except (RuntimeError, subprocess.SubprocessError, OSError) as e:
                 return {
                     "error": f"pptx→pdf conversion failed: {e}",
-                    "hint": "安装 LibreOffice，或直接提供 PDF / 逐页图片"
-                    "（deck_images 入口）",
+                    "hint": "安装 LibreOffice，或直接提供 PDF / 逐页图片" "（deck_images 入口）",
                 }
         imgs_dir = out_dir / "ppt_pages"
         imgs = pdf_to_images(pdf, imgs_dir)
