@@ -31,7 +31,10 @@ from app.db.models import (
     TaskRunStatus,
 )
 from app.db.session import AsyncSessionLocal
+from app.services import publish_service
+from app.services.creative_artifact import load_artifact, to_card_draft
 from app.services.notification_bus import notification_bus
+from app.services.quality_gate import run_quality_gate
 
 logger = logging.getLogger(__name__)
 
@@ -451,56 +454,225 @@ class TaskPlanService:
         result["executed"] = len(dispatched)
         return result
 
-    async def _execute_item(self, item: TaskItem, plan: TaskPlan) -> bool:
-        """执行单个到期条目：原子翻转 → 账号预检 → 拉起工作流。"""
-        # 原子防重：仅当仍为 pending 时翻转（与扫描 job 的 max_instances=1 双保险）
-        flip = await self.db.execute(
-            sa_update(TaskItem)
-            .where(TaskItem.id == item.id, TaskItem.status == TaskItemStatus.PENDING)
-            .values(status=TaskItemStatus.RUNNING)
+    # ---------- 单条执行流水线 ----------
+
+    @staticmethod
+    def _resolve_platform(item: TaskItem, plan: TaskPlan) -> str:
+        return str(item.platform or (plan.plan_config or {}).get("platform") or "xiaohongshu")
+
+    @staticmethod
+    def _review_mode(plan: TaskPlan) -> str:
+        mode = str((plan.plan_config or {}).get("review_mode") or "quality_gate")
+        return mode if mode in ("quality_gate", "auto", "manual") else "quality_gate"
+
+    @staticmethod
+    def _auto_publish_enabled(plan: TaskPlan) -> bool:
+        ms = (plan.plan_config or {}).get("model_settings") or {}
+        return ms.get("auto_publish") is True
+
+    async def _latest_run(self, item_id: str) -> TaskRun | None:
+        return await self.db.scalar(
+            select(TaskRun)
+            .where(TaskRun.task_item_id == item_id)
+            .order_by(TaskRun.created_at.desc())
+            .limit(1)
         )
-        if flip.rowcount != 1:
-            return False
 
-        # 账号预检：掉线直接失败 + plan 暂停 + 通知，不烧生成 token
-        if plan.account_id:
-            account = None  # XhsAccount removed
-            if not account or account.status.value != "active":
-                await self._fail_item(
-                    item,
-                    plan,
-                    reason=f"小红书账号不可用（status={account.status.value if account else 'missing'}）",
-                    pause_plan=True,
-                )
-                await self._notify_feishu_or_fallback(
-                    plan,
-                    "任务清单已暂停：小红书账号失效",
-                    f"清单「{plan.title}」Day {item.day_index} 发布前检测到账号不可用，"
-                    f"已暂停全部后续任务。请重新登录后手动恢复。",
-                )
-                return False
+    async def execute_running_item(self, item: TaskItem, plan: TaskPlan) -> bool:
+        """执行一个已翻转为 running 的到期条目（work / generate 两路来源）。
 
-        definition_id = await self._get_pipeline_definition_id()
-
-        logger.warning(
-            f"[task_plan] workflow engine not available — item {item.id} marked as pending (no workflow started)"
-        )
-        item.status = TaskItemStatus.PENDING
-        self.db.add(
-            TaskRun(
+        发布/待确认/失败回写都在本方法内完成；调用方负责 commit。
+        """
+        run = await self._latest_run(item.id)
+        if run is None:
+            run = TaskRun(
                 task_item_id=item.id,
                 plan_id=plan.id,
-                workflow_id=None,
+                workflow_id=item.id,
                 status=TaskRunStatus.RUNNING,
             )
-        )
-        logger.info(
-            f"[task_plan] item queued (no workflow engine): plan={plan.id} day={item.day_index}"
-        )
-        return True
+            self.db.add(run)
+            await self.db.flush()
 
-    async def _get_pipeline_definition_id(self) -> str | None:
-        return None
+        platform = self._resolve_platform(item, plan)
+        artifact = None
+        video_path: str | None = None
+        card_draft: dict[str, Any] | None = None
+
+        # ① 取稿
+        if item.work_id:
+            try:
+                artifact, pcp = await publish_service._load_work(plan.user_id, item.work_id)
+            except publish_service.PublishContentError as e:
+                await self._fail_item(item, plan, str(e), run=run)
+                return False
+            if artifact is not None:
+                artifact_id = artifact.artifact_id
+                draft = publish_service.derive_draft_from_artifact(artifact)
+                card_draft = to_card_draft(artifact)
+            else:
+                artifact_id = ""
+                draft = publish_service.derive_draft_from_pcp(pcp)
+                card_draft = pcp.card_draft if isinstance(pcp.card_draft, dict) else {}
+                video_path = pcp.local_video_path or None
+            detail = dict(run.detail or {})
+            detail["artifact_id"] = artifact_id
+            detail["draft"] = draft
+            run.detail = detail
+            await self.db.flush()
+        else:
+            try:
+                artifact_id, draft = await self._generate_content(item, plan, run)
+            except Exception as e:  # GenerationError 等
+                await self._fail_item(item, plan, str(e), run=run)
+                return False
+            detail = dict(run.detail or {})
+            detail["artifact_id"] = artifact_id
+            detail["draft"] = draft
+            run.detail = detail
+            artifact = load_artifact(artifact_id) if artifact_id else None
+            card_draft = to_card_draft(artifact) if artifact is not None else dict(draft or {})
+            await self.db.flush()
+
+        # ② 登录态预检（视频通道需先解析出 video_path）
+        ok, msg = await publish_service.check_publish_login_state(platform, video_path=video_path)
+        if not ok:
+            await self._fail_item(item, plan, msg, run=run, pause_plan=True, no_retry=True)
+            return False
+
+        # ③ 确定性质量门
+        if self._review_mode(plan) != "auto":
+            report = run_quality_gate(card_draft or {})
+            detail = dict(run.detail or {})
+            try:
+                detail["quality"] = report.model_dump()
+            except Exception:
+                detail["quality"] = {"passed": bool(getattr(report, "passed", False))}
+            run.detail = detail
+            if not getattr(report, "passed", False):
+                issues = "；".join(
+                    str(getattr(i, "message", i)) for i in (getattr(report, "issues", []) or [])
+                )
+                await self._fail_item(item, plan, f"质量门未通过：{issues}"[:200], run=run)
+                return False
+
+        # ④ 发布决策
+        want_auto = (
+            self._auto_publish_enabled(plan)
+            and self._review_mode(plan) != "manual"
+            and bool(get_settings().automation_enabled)
+        )
+        if not want_auto:
+            detail = dict(run.detail or {})
+            detail["awaiting_since"] = datetime.now(UTC).isoformat()
+            run.detail = detail
+            run.status = TaskRunStatus.AWAITING_CONFIRMATION
+            self.db.add(run)
+            await self._notify_feishu_or_fallback(
+                plan,
+                f"排期待确认（Day {item.day_index}）",
+                f"「{plan.title}」Day {item.day_index} 已生成草稿，请到内容日历确认发布：{item.topic}",
+            )
+            await notification_bus.publish(
+                "task_plan_event",
+                {
+                    "kind": "awaiting_confirmation",
+                    "plan_id": plan.id,
+                    "item_id": item.id,
+                    "topic": item.topic,
+                },
+                user_id=plan.user_id,
+            )
+            return True
+
+        # ⑤ 自动发布 + 回写
+        result = await self._publish_for_item(
+            item, plan, run, artifact_id=artifact_id, draft=draft, auto_submit=True
+        )
+        detail = dict(run.detail or {})
+        detail["publish"] = result
+        run.detail = detail
+        if result.get("status") == "submitted":
+            item.status = TaskItemStatus.PUBLISHED
+            plan.published_days += 1
+            run.status = TaskRunStatus.SUCCEEDED
+            run.finished_at = _now()
+            self.db.add(item)
+            self.db.add(plan)
+            self.db.add(run)
+            await self._maybe_complete_plan(plan)
+            return True
+
+        await self._fail_item(
+            item,
+            plan,
+            f"发布失败：{result.get('message') or result.get('status') or '未知原因'}",
+            run=run,
+        )
+        return False
+
+    async def _publish_for_item(
+        self,
+        item: TaskItem,
+        plan: TaskPlan,
+        run: TaskRun,
+        *,
+        artifact_id: str,
+        draft: dict[str, Any],
+        auto_submit: bool,
+    ) -> dict[str, Any]:
+        """调统一发布服务；按（条目, 平台）幂等：该 run 已有同平台 submitted 回执则直接返回。"""
+        platform = self._resolve_platform(item, plan)
+        detail = run.detail or {}
+        prev = detail.get("publish")
+        if (
+            isinstance(prev, dict)
+            and prev.get("status") == "submitted"
+            and prev.get("platform") == platform
+        ):
+            return prev
+        try:
+            res = await publish_service.publish_work(
+                user_id=plan.user_id,
+                platform=platform,
+                artifact_id=artifact_id or None,
+                title=draft.get("title") or item.topic,
+                content=draft.get("content") or "",
+                tags=draft.get("tags") or [],
+                auto_submit=auto_submit,
+                account_id=plan.account_id,
+                workflow_id=item.id,
+                topic=item.topic,
+                source="task_plan",
+            )
+            return res if isinstance(res, dict) else {"status": "failed", "message": "发布返回异常"}
+        except publish_service.AutomationDisabledError as e:
+            return {
+                "ok": False,
+                "platform": platform,
+                "status": "awaiting_manual",
+                "message": str(e),
+                "url": "",
+                "note_id": "",
+                "screenshot_base64": "",
+            }
+        except Exception as e:  # noqa: BLE001 - 发布异常统一转失败回执
+            logger.exception(f"[task_plan] publish failed item={item.id}: {e}")
+            return {
+                "ok": False,
+                "platform": platform,
+                "status": "failed",
+                "message": str(e),
+                "url": "",
+                "note_id": "",
+                "screenshot_base64": "",
+            }
+
+    async def _generate_content(
+        self, item: TaskItem, plan: TaskPlan, run: TaskRun
+    ) -> tuple[str, dict[str, Any]]:
+        """到期无头生成内容（generate 模式）。Task 6 实现。"""
+        raise NotImplementedError("generate mode is implemented in Task 6")
 
     # ---------- 运行状态收敛 ----------
 

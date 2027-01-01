@@ -354,6 +354,14 @@ def build_artifact(
     draft = card_draft or {}
     pages = draft.get("pages") or []
     template_id = draft.get("suggested_template") or draft.get("template") or ""
+    # card_draft.title 回填 brief：直接构造的产物也要能派生发布标题
+    brief_data = dict(brief or {})
+    draft_title = str(draft.get("title") or "").strip()
+    if draft_title:
+        if not brief_data.get("title"):
+            brief_data["title"] = draft_title
+        if not brief_data.get("topic"):
+            brief_data["topic"] = draft_title
 
     artifact = CreativeArtifact(
         artifact_id=artifact_id or f"ca_{uuid.uuid4().hex[:12]}",
@@ -363,7 +371,7 @@ def build_artifact(
         card_deck=draft.get("deck"),
         source=SourceRef(**(source or {})),
         analysis=AnalysisRef(**(analysis or {})),
-        brief=CreativeBrief(**(brief or {})),
+        brief=CreativeBrief(**brief_data),
         storyboard=build_storyboard(
             pages, template_id=template_id, analysis=AnalysisRef(**(analysis or {}))
         ),
