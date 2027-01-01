@@ -10,6 +10,7 @@ job 入口 run_task_scan() 由 main.py lifespan 注册（每分钟）。
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime, timedelta, timezone
@@ -33,6 +34,28 @@ from app.db.session import AsyncSessionLocal
 from app.services.notification_bus import notification_bus
 
 logger = logging.getLogger(__name__)
+
+# 后台执行协程强引用池：事件循环对 Task 仅持弱引用，不持强引用可能被 GC 静默回收
+_pipeline_tasks: set[asyncio.Task] = set()
+
+
+def _spawn(coro) -> None:
+    task = asyncio.get_running_loop().create_task(coro)
+    _pipeline_tasks.add(task)
+    task.add_done_callback(_pipeline_tasks.discard)
+
+
+async def _run_item_pipeline(item_id: str) -> None:
+    """后台执行单个已翻转 running 的条目（自开 session，不占扫描会话）。"""
+    try:
+        async with AsyncSessionLocal() as db:
+            svc = TaskPlanService(db)
+            item = await db.get(TaskItem, item_id)
+            plan = await db.get(TaskPlan, item.plan_id) if item else None
+            if item and plan:
+                await svc.execute_running_item(item, plan)
+    except Exception as e:
+        logger.exception(f"[task_plan] pipeline failed item={item_id}: {e}")
 
 # 上海时区（plan_time 的 HH:MM 按此时区解释）
 _TZ_SH = timezone(timedelta(hours=8))
@@ -360,7 +383,11 @@ class TaskPlanService:
     # ---------- 到期执行 ----------
 
     async def scan_and_execute(self) -> dict[str, int]:
-        """捞到期任务并执行（每分钟 job 调用）。返回统计。"""
+        """捞到期条目：原子翻转 pending→running 并建 TaskRun，派发后台执行协程。
+
+        返回 {"executed": 派发数, "failed": 0, "skipped": 过期跳过数}。
+        长耗时执行在 _run_item_pipeline 里自开 session，不占用本次扫描会话。
+        """
         result = {"executed": 0, "failed": 0, "skipped": 0}
         now = _now()
         stale_before = now - timedelta(hours=_STALE_SKIP_HOURS)
@@ -376,9 +403,14 @@ class TaskPlanService:
             .order_by(TaskItem.plan_time)
             .limit(_SCAN_BATCH_LIMIT)
         )
+        dispatched: list[str] = []
         for item, plan in rows.all():
+            # SQLite/MySQL 可能返回 naive datetime：统一按 UTC 比较，避免 naive/aware 混用
+            plan_time = item.plan_time
+            if plan_time.tzinfo is None:
+                plan_time = plan_time.replace(tzinfo=UTC)
             # 积压过期条目直接跳过，避免停机恢复后一次性连发历史内容
-            if item.plan_time < stale_before:
+            if plan_time < stale_before:
                 flip = await self.db.execute(
                     sa_update(TaskItem)
                     .where(
@@ -396,13 +428,27 @@ class TaskPlanService:
                     result["skipped"] += 1
                 continue
 
-            ok = await self._execute_item(item, plan)
-            if ok:
-                result["executed"] += 1
-            else:
-                result["failed"] += 1
-        if any(result.values()):
+            flip = await self.db.execute(
+                sa_update(TaskItem)
+                .where(TaskItem.id == item.id, TaskItem.status == TaskItemStatus.PENDING)
+                .values(status=TaskItemStatus.RUNNING, workflow_id=item.id)
+            )
+            if flip.rowcount == 1:
+                self.db.add(
+                    TaskRun(
+                        task_item_id=item.id,
+                        plan_id=plan.id,
+                        workflow_id=item.id,
+                        status=TaskRunStatus.RUNNING,
+                    )
+                )
+                dispatched.append(item.id)
+
+        if dispatched or result["skipped"]:
             await self.db.commit()
+        for iid in dispatched:
+            _spawn(_run_item_pipeline(iid))
+        result["executed"] = len(dispatched)
         return result
 
     async def _execute_item(self, item: TaskItem, plan: TaskPlan) -> bool:
@@ -487,14 +533,16 @@ class TaskPlanService:
         reason: str,
         run: TaskRun | None = None,
         pause_plan: bool = False,
+        no_retry: bool = False,
     ) -> None:
         """失败处理：当日重试一次（30 分钟后重扫），超限置 failed 并通知。
 
+        no_retry=True 时跳过重试直接失败（账号/登录态缺失、重启中断等重试不会自愈的场景）。
         连续 2 日失败或显式要求 → plan 自动暂停 + 通知（防持续烧 token）。
         """
         config = plan.plan_config or {}
         max_retry = int(config.get("max_retry", 1))
-        if item.retry_count < max_retry:
+        if not no_retry and item.retry_count < max_retry:
             # 回置 pending，30 分钟后重扫
             item.retry_count += 1
             item.status = TaskItemStatus.PENDING
