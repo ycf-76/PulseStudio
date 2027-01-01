@@ -563,7 +563,7 @@ async function loadWorks() {
   if (myWorks.value.length || worksLoading.value) return
   worksLoading.value = true
   try {
-    const res = await listMyWorks({ page: 1, page_size: 50 })
+    const res = await listMyWorks({ page: 1, page_size: 50, origin: 'all' })
     myWorks.value = (res.items || []).map(w => ({ value: w.id, label: w.title || w.id }))
   } catch (e) {
     console.error('[TaskPlan] load works failed:', e)

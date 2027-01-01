@@ -421,6 +421,10 @@ async def publish_work(
         if not draft_tags:
             draft_tags = list(derived["tags"] or [])
 
+    video = video_path or (pcp.local_video_path if pcp is not None else None) or None
+    # 抖音视频走官方 CLI 通道，不需要图片素材
+    allow_no_images = platform == "douyin" and bool(video)
+
     has_explicit_images = bool(images_base64) or bool(images_urls) or bool(page_htmls)
     if has_explicit_images:
         all_images = await _prepare_explicit_images(images_base64, images_urls, page_htmls)
@@ -429,13 +433,11 @@ async def publish_work(
         all_images = await _prepare_explicit_images(b64s, urls, None)
     elif pcp is not None:
         b64s, urls = _pcp_images(pcp)
-        if not b64s and not urls:
+        if not b64s and not urls and not allow_no_images:
             raise PublishContentError("作品缺少可发布图片素材")
-        all_images = await _prepare_explicit_images(b64s, urls, None)
+        all_images = await _prepare_explicit_images(b64s, urls, None) if (b64s or urls) else []
     else:
         all_images = []
-
-    video = video_path or (pcp.local_video_path if pcp is not None else None) or None
 
     result = await _dispatch_to_platform(
         platform,

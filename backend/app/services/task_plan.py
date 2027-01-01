@@ -79,8 +79,30 @@ def _spawn(coro) -> None:
     task.add_done_callback(_pipeline_tasks.discard)
 
 
+def _quality_issue_messages(report: Any) -> list[str]:
+    """从 QualityReport 提取问题摘要（真实模型用 all_issues()，测试替身可能只有 issues）。"""
+    issues: list[Any] = []
+    all_issues = getattr(report, "all_issues", None)
+    if callable(all_issues):
+        try:
+            issues = list(all_issues() or [])
+        except Exception:
+            issues = []
+    if not issues:
+        issues = list(getattr(report, "issues", None) or [])
+    msgs: list[str] = []
+    for issue in issues:
+        if isinstance(issue, dict):
+            msg = issue.get("message")
+        else:
+            msg = getattr(issue, "message", None)
+        if msg:
+            msgs.append(str(msg))
+    return msgs or ["未返回具体问题"]
+
+
 async def _run_item_pipeline(item_id: str) -> None:
-    """后台执行单个已翻转 running 的条目（自开 session，不占扫描会话）。"""
+    """后台执行单个已翻转 running 的条目（自开 session；事务由本函数提交）。"""
     try:
         async with AsyncSessionLocal() as db:
             svc = TaskPlanService(db)
@@ -88,8 +110,20 @@ async def _run_item_pipeline(item_id: str) -> None:
             plan = await db.get(TaskPlan, item.plan_id) if item else None
             if item and plan:
                 await svc.execute_running_item(item, plan)
+            await db.commit()
     except Exception as e:
         logger.exception(f"[task_plan] pipeline failed item={item_id}: {e}")
+        try:
+            async with AsyncSessionLocal() as db:
+                svc = TaskPlanService(db)
+                item = await db.get(TaskItem, item_id)
+                plan = await db.get(TaskPlan, item.plan_id) if item else None
+                if item and plan and item.status == TaskItemStatus.RUNNING:
+                    run = await svc._latest_run(item_id)
+                    await svc._fail_item(item, plan, f"执行异常：{e}", run=run)
+                    await db.commit()
+        except Exception as e2:
+            logger.exception(f"[task_plan] pipeline recovery failed item={item_id}: {e2}")
 
 # 上海时区（plan_time 的 HH:MM 按此时区解释）
 _TZ_SH = timezone(timedelta(hours=8))
@@ -350,14 +384,19 @@ class TaskPlanService:
         base_date = datetime.now(_TZ_SH).date()
         hh, mm = daily_time.split(":")
         for it in items:
-            plan_time = datetime(
-                base_date.year,
-                base_date.month,
-                base_date.day,
-                int(hh),
-                int(mm),
-                tzinfo=_TZ_SH,
-            ) + timedelta(days=max(int(it.get("day_index", 1)) - 1, 0))
+            # 统一按 UTC 落库：SQLite/MySQL DATETIME 会丢 tzinfo，存 UTC 墙上时间后
+            # 按 naive=UTC 读取才与 schedule_service / 扫描比较一致（PG timestamptz 不受影响）
+            plan_time = (
+                datetime(
+                    base_date.year,
+                    base_date.month,
+                    base_date.day,
+                    int(hh),
+                    int(mm),
+                    tzinfo=_TZ_SH,
+                )
+                + timedelta(days=max(int(it.get("day_index", 1)) - 1, 0))
+            ).astimezone(UTC)
             self.db.add(
                 TaskItem(
                     plan_id=plan.id,
@@ -512,7 +551,8 @@ class TaskPlanService:
     async def execute_running_item(self, item: TaskItem, plan: TaskPlan) -> bool:
         """执行一个已翻转为 running 的到期条目（work / generate 两路来源）。
 
-        发布/待确认/失败回写都在本方法内完成；调用方负责 commit。
+        分段提交：长耗时外部调用（LLM 生成、浏览器发布）前先 commit 释放 SQLite 写锁；
+        每个终态分支结束前 commit，保证回写不丢。
         """
         run = await self._latest_run(item.id)
         if run is None:
@@ -530,12 +570,13 @@ class TaskPlanService:
         video_path: str | None = None
         card_draft: dict[str, Any] | None = None
 
-        # ① 取稿
         if item.work_id:
+            # ① work 模式：先解析已有作品（抖音 CLI 预检需要 video_path）
             try:
                 artifact, pcp = await publish_service._load_work(plan.user_id, item.work_id)
             except publish_service.PublishContentError as e:
                 await self._fail_item(item, plan, str(e), run=run)
+                await self.db.commit()
                 return False
             if artifact is not None:
                 artifact_id = artifact.artifact_id
@@ -550,42 +591,54 @@ class TaskPlanService:
             detail["artifact_id"] = artifact_id
             detail["draft"] = draft
             run.detail = detail
-            await self.db.flush()
+            await self.db.commit()
+
+            ok, msg = await publish_service.check_publish_login_state(platform, video_path=video_path)
+            if not ok:
+                await self._fail_item(item, plan, msg, run=run, pause_plan=True, no_retry=True)
+                await self.db.commit()
+                return False
         else:
+            # ② generate 模式：先预检登录态（缺登录立即失败暂停，不烧生成 token）
+            ok, msg = await publish_service.check_publish_login_state(platform, video_path=None)
+            if not ok:
+                await self._fail_item(item, plan, msg, run=run, pause_plan=True, no_retry=True)
+                await self.db.commit()
+                return False
             try:
                 artifact_id, draft = await self._generate_content(item, plan, run)
             except GenerationError as e:
                 await self._fail_item(item, plan, str(e), run=run)
+                await self.db.commit()
                 return False
-            detail = dict(run.detail or {})
-            detail["artifact_id"] = artifact_id
-            detail["draft"] = draft
-            run.detail = detail
+            run.detail = {**(run.detail or {}), "artifact_id": artifact_id, "draft": draft}
             artifact = load_artifact(artifact_id) if artifact_id else None
             card_draft = to_card_draft(artifact) if artifact is not None else dict(draft or {})
-            await self.db.flush()
-
-        # ② 登录态预检（视频通道需先解析出 video_path）
-        ok, msg = await publish_service.check_publish_login_state(platform, video_path=video_path)
-        if not ok:
-            await self._fail_item(item, plan, msg, run=run, pause_plan=True, no_retry=True)
-            return False
+            await self.db.commit()
 
         # ③ 确定性质量门
         if self._review_mode(plan) != "auto":
-            report = run_quality_gate(card_draft or {})
-            detail = dict(run.detail or {})
-            try:
-                detail["quality"] = report.model_dump()
-            except Exception:
-                detail["quality"] = {"passed": bool(getattr(report, "passed", False))}
-            run.detail = detail
-            if not getattr(report, "passed", False):
-                issues = "；".join(
-                    str(getattr(i, "message", i)) for i in (getattr(report, "issues", []) or [])
-                )
-                await self._fail_item(item, plan, f"质量门未通过：{issues}"[:200], run=run)
-                return False
+            has_pages = bool(isinstance(card_draft, dict) and card_draft.get("pages"))
+            if not has_pages and item.work_id and not artifact_id:
+                # PCP 采集作品通常没有 card_draft：质量门只检查卡片结构，无卡可检 → 跳过
+                detail = dict(run.detail or {})
+                detail["quality"] = {"skipped": True, "reason": "无 card_draft，跳过卡片质量门"}
+                run.detail = detail
+                await self.db.commit()
+            else:
+                report = run_quality_gate(card_draft or {})
+                detail = dict(run.detail or {})
+                try:
+                    detail["quality"] = report.model_dump()
+                except Exception:
+                    detail["quality"] = {"passed": bool(getattr(report, "passed", False))}
+                run.detail = detail
+                if not getattr(report, "passed", False):
+                    issues = "；".join(_quality_issue_messages(report))
+                    await self._fail_item(item, plan, f"质量门未通过：{issues}"[:200], run=run)
+                    await self.db.commit()
+                    return False
+                await self.db.commit()
 
         # ④ 发布决策
         want_auto = (
@@ -599,6 +652,7 @@ class TaskPlanService:
             run.detail = detail
             run.status = TaskRunStatus.AWAITING_CONFIRMATION
             self.db.add(run)
+            await self.db.commit()  # 先落库再通知（通知失败不回滚状态）
             await self._notify_feishu_or_fallback(
                 plan,
                 f"排期待确认（Day {item.day_index}）",
@@ -616,7 +670,7 @@ class TaskPlanService:
             )
             return True
 
-        # ⑤ 自动发布 + 回写
+        # ⑤ 自动发布 + 回写（发布前无未提交事务，避免长事务占用 SQLite 写锁）
         result = await self._publish_for_item(
             item, plan, run, artifact_id=artifact_id, draft=draft, auto_submit=True
         )
@@ -632,6 +686,7 @@ class TaskPlanService:
             self.db.add(plan)
             self.db.add(run)
             await self._maybe_complete_plan(plan)
+            await self.db.commit()
             return True
 
         await self._fail_item(
@@ -640,6 +695,7 @@ class TaskPlanService:
             f"发布失败：{result.get('message') or result.get('status') or '未知原因'}",
             run=run,
         )
+        await self.db.commit()
         return False
 
     async def _publish_for_item(
@@ -667,6 +723,7 @@ class TaskPlanService:
                 user_id=plan.user_id,
                 platform=platform,
                 artifact_id=artifact_id or None,
+                work_id=item.work_id or None,
                 title=draft.get("title") or item.topic,
                 content=draft.get("content") or "",
                 tags=draft.get("tags") or [],
@@ -977,10 +1034,14 @@ class TaskPlanService:
 
     # ---------- 重启恢复 ----------
 
-    async def recover_orphans(self) -> dict[str, int]:
-        """启动恢复：把超过 45 分钟仍未收敛的 running 条目按失败策略处理。"""
+    async def recover_orphans(self, min_age_minutes: int = 45) -> dict[str, int]:
+        """孤儿回收：把 running 且创建超过 min_age_minutes 仍未收敛的条目按失败策略处理。
+
+        启动恢复（recover_on_startup）传 min_age_minutes=0（进程内没有正在执行的协程，
+        任何 RUNNING run 都必然是上次遗留）；扫描周期兜底用默认 45 分钟。
+        """
         result = {"converged": 0, "requeued": 0}
-        cutoff = _now() - timedelta(minutes=45)
+        cutoff = _now() - timedelta(minutes=max(min_age_minutes, 0))
         runs = (
             await self.db.scalars(select(TaskRun).where(TaskRun.status == TaskRunStatus.RUNNING))
         ).all()
@@ -1101,22 +1162,24 @@ class TaskPlanService:
             return await self._item_detail(item)
 
         if action == "reject":
-            detail = dict(run.detail or {}) if run is not None else {}
+            if run is None or run.status != TaskRunStatus.AWAITING_CONFIRMATION:
+                raise TaskActionError(409, "当前条目不在待确认状态")
+            detail = dict(run.detail or {})
             confirmation = dict(detail.get("confirmation") or {})
             confirmation.update({"action": "reject", "at": now_iso, "by": "web"})
             detail["confirmation"] = confirmation
-            if run is not None:
-                run.detail = detail
+            run.detail = detail
             await self._fail_item(item, plan, "人工打回", run=run)
             await self.db.commit()
             return await self._item_detail(item)
 
         # skip
+        if run is None or run.status != TaskRunStatus.AWAITING_CONFIRMATION:
+            raise TaskActionError(409, "当前条目不在待确认状态")
         item.status = TaskItemStatus.SKIPPED
-        if run is not None:
-            run.status = TaskRunStatus.SKIPPED
-            run.finished_at = now
-            self.db.add(run)
+        run.status = TaskRunStatus.SKIPPED
+        run.finished_at = now
+        self.db.add(run)
         self.db.add(item)
         await self.db.commit()
         return await self._item_detail(item)
@@ -1241,6 +1304,10 @@ async def run_task_scan() -> dict[str, int]:
             sync = await svc.sync_running_runs()
             result["sync_published"] = sync["published"]
             result["sync_failed"] = sync["failed"]
+            # 周期孤儿回收兜底：超过 45 分钟仍 RUNNING 的条目按失败策略收口，防永久卡 running
+            orphans = await svc.recover_orphans(min_age_minutes=45)
+            result["orphan_converged"] = orphans["converged"]
+            result["orphan_requeued"] = orphans["requeued"]
             result["expired"] = (await expire_awaiting_confirmations())["expired"]
             paused = await svc.handle_paused_workflows()
             for k, v in paused.items():
@@ -1253,9 +1320,12 @@ async def run_task_scan() -> dict[str, int]:
 
 
 async def recover_on_startup() -> None:
-    """lifespan 启动时收敛重启前 in-flight 的任务（不阻塞启动）。"""
+    """lifespan 启动时收敛重启前 in-flight 的任务（不阻塞启动）。
+
+    启动时进程内不存在正在执行的任务协程，DB 里任何 RUNNING run 都必然遗留 → min_age=0 全量收口。
+    """
     try:
         async with AsyncSessionLocal() as db:
-            await TaskPlanService(db).recover_orphans()
+            await TaskPlanService(db).recover_orphans(min_age_minutes=0)
     except Exception as e:
         logger.warning(f"[task_plan] recover_on_startup failed: {e}")
