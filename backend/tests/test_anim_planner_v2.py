@@ -32,7 +32,8 @@ def test_v2_backward_compatible_default_cfg():
 
 def test_chart_bar_infers_wipe_v():
     sl = {
-        "title": "T", "bullets": [],
+        "title": "T",
+        "bullets": [],
         "blocks": {"chart": {"kind": "bar", "data": [{"label": "A", "value": 3}]}},
     }
     plan = _slide_layers_plan_v2(sl, CFG)
@@ -41,10 +42,12 @@ def test_chart_bar_infers_wipe_v():
 
 def test_chart_line_infers_wipe_h_and_llm_override_wins():
     sl = {
-        "title": "T", "bullets": [],
+        "title": "T",
+        "bullets": [],
         "blocks": {
             "chart": {
-                "kind": "line", "data": [{"label": "x", "value": 1}],
+                "kind": "line",
+                "data": [{"label": "x", "value": 1}],
                 "anim": "enter",
             }
         },
@@ -55,7 +58,8 @@ def test_chart_line_infers_wipe_h_and_llm_override_wins():
 
 def test_flow_node_layers_with_xy_anchor():
     sl = {
-        "title": "T", "bullets": [],
+        "title": "T",
+        "bullets": [],
         "blocks": {"flow": {"steps": [{"label": "s1"}, {"label": "s2"}]}},
     }
     plan = _slide_layers_plan_v2(sl, CFG)
@@ -67,7 +71,8 @@ def test_flow_node_layers_with_xy_anchor():
 
 def test_metric_count_layer():
     sl = {
-        "title": "T", "bullets": [],
+        "title": "T",
+        "bullets": [],
         "blocks": {"metric": {"value": 87.5, "unit": "%", "decimals": 1}},
     }
     plan = _slide_layers_plan_v2(sl, CFG)
@@ -76,7 +81,8 @@ def test_metric_count_layer():
 
 def test_say_at_maps_to_t0():
     sl = {
-        "title": "T", "bullets": [],
+        "title": "T",
+        "bullets": [],
         "blocks": {"flow": {"steps": [{"label": "s1", "say_at": 2}]}},
     }
     plan = _slide_layers_plan_v2(sl, CFG)
@@ -86,11 +92,9 @@ def test_say_at_maps_to_t0():
 def test_element_level_param_override():
     """L3 自定义：元素块内 dur 覆盖 preset 默认时长。"""
     sl = {
-        "title": "T", "bullets": [],
-        "blocks": {
-            "chart": {"kind": "bar", "dur": 2.0,
-                      "data": [{"label": "A", "value": 3}]}
-        },
+        "title": "T",
+        "bullets": [],
+        "blocks": {"chart": {"kind": "bar", "dur": 2.0, "data": [{"label": "A", "value": 3}]}},
     }
     plan = _slide_layers_plan_v2(sl, CFG)
     assert [ly["dur"] for ly in plan if ly["name"].startswith("chart")] == [2.0]
@@ -99,7 +103,8 @@ def test_element_level_param_override():
 def test_blocks_page_keeps_bg_head_and_metric_contract():
     """blocks 页层序：bg/head 在前，块层在尾；metric 层带帧契约字段。"""
     sl = {
-        "title": "T", "bullets": [],
+        "title": "T",
+        "bullets": [],
         "blocks": {"metric": {"value": 42, "unit": "台", "decimals": 0}},
     }
     plan = _slide_layers_plan_v2(sl, CFG)
@@ -114,9 +119,9 @@ def test_blocks_page_keeps_bg_head_and_metric_contract():
 def test_anim_whitelist_invalid_falls_to_infer():
     """C3a：非法 anim 值（如 chart anim=count）回落推断，不产出残缺层。"""
     sl = {
-        "title": "T", "bullets": [],
-        "blocks": {"chart": {"kind": "bar", "anim": "count",
-                              "data": [{"label": "A", "value": 3}]}},
+        "title": "T",
+        "bullets": [],
+        "blocks": {"chart": {"kind": "bar", "anim": "count", "data": [{"label": "A", "value": 3}]}},
     }
     plan = _slide_layers_plan_v2(sl, CFG)
     assert [ly["type"] for ly in plan if ly["name"] == "chart"] == ["wipe-v"]
@@ -125,7 +130,8 @@ def test_anim_whitelist_invalid_falls_to_infer():
 def test_metric_anim_whitelist():
     """metric anim 只接受 count/enter，非法回落 count。"""
     sl = {
-        "title": "T", "bullets": [],
+        "title": "T",
+        "bullets": [],
         "blocks": {"metric": {"value": 1, "unit": "x", "anim": "wipe-h"}},
     }
     plan = _slide_layers_plan_v2(sl, CFG)
@@ -135,9 +141,9 @@ def test_metric_anim_whitelist():
 def test_flow_default_consecutive_edges():
     """I3：无 connectors → 缺省相邻连线层（箭头必须出现在成片）。"""
     sl = {
-        "title": "T", "bullets": [],
-        "blocks": {"flow": {"steps": [{"label": "s1"}, {"label": "s2"},
-                                       {"label": "s3"}]}},
+        "title": "T",
+        "bullets": [],
+        "blocks": {"flow": {"steps": [{"label": "s1"}, {"label": "s2"}, {"label": "s3"}]}},
     }
     plan = _slide_layers_plan_v2(sl, CFG)
     edges = [ly for ly in plan if ly["name"].startswith("flow_edge")]

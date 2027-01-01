@@ -18,7 +18,12 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 
 from app.crypto.token_crypto import TokenCrypto
-from app.db.models import ObsidianSyncRecord, ObsidianUserConfig, PublishedContentPerformance, TopicPoolItem
+from app.db.models import (
+    ObsidianSyncRecord,
+    ObsidianUserConfig,
+    PublishedContentPerformance,
+    TopicPoolItem,
+)
 from app.db.session import AsyncSessionLocal
 from app.services.obsidian_client import ObsidianClient
 from app.services.obsidian_config import decrypt_api_key, get_user_obsidian_config
@@ -44,8 +49,10 @@ def _yaml_value(value) -> str:
     """frontmatter 值序列化：None→空，字符串含特殊字符时用双引号包裹。"""
     if value is None:
         return ""
-    if isinstance(value, (int, float)) or isinstance(value, str) and re.fullmatch(
-        r"[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9:]+)?", value
+    if (
+        isinstance(value, (int, float))
+        or isinstance(value, str)
+        and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9:]+)?", value)
     ):
         return str(value)
     text = str(value)
@@ -74,7 +81,11 @@ def render_work_note(
 ) -> tuple[str, str]:
     """纯函数：渲染作品笔记，返回 (vault 内路径, markdown 全文)。"""
     attachments = attachments or []
-    date_part = perf.published_at.strftime("%Y-%m-%d") if perf.published_at else datetime.now(UTC).strftime("%Y-%m-%d")
+    date_part = (
+        perf.published_at.strftime("%Y-%m-%d")
+        if perf.published_at
+        else datetime.now(UTC).strftime("%Y-%m-%d")
+    )
     filename = f"{date_part}-{_slug(perf.title)}-{pulse_id[:8]}.md"
     note_path = f"{works_dir.rstrip('/')}/{filename}"
 
@@ -119,7 +130,11 @@ def render_topic_note(
     topics_dir: str = _DEFAULT_TOPICS_DIR,
 ) -> tuple[str, str]:
     """纯函数：渲染选题笔记，返回 (vault 内路径, markdown 全文)。"""
-    date_part = topic.published_at.strftime("%Y-%m-%d") if topic.published_at else datetime.now(UTC).strftime("%Y-%m-%d")
+    date_part = (
+        topic.published_at.strftime("%Y-%m-%d")
+        if topic.published_at
+        else datetime.now(UTC).strftime("%Y-%m-%d")
+    )
     filename = f"{date_part}-{_slug(topic.title)}-{pulse_id[:8]}.md"
     note_path = f"{topics_dir.rstrip('/')}/{filename}"
 
@@ -213,9 +228,7 @@ async def sync_published_work(user_id: str, perf_id: str) -> str | None:
     async with AsyncSessionLocal() as db:
         perf = (
             await db.execute(
-                select(PublishedContentPerformance).where(
-                    PublishedContentPerformance.id == perf_id
-                )
+                select(PublishedContentPerformance).where(PublishedContentPerformance.id == perf_id)
             )
         ).scalar_one_or_none()
         if perf is None:
@@ -492,7 +505,9 @@ async def obsidian_sync_all() -> dict:
         enabled_users = (
             (
                 await db.execute(
-                    _select(ObsidianUserConfig.user_id).where(ObsidianUserConfig.enabled == True)  # noqa: E712
+                    _select(ObsidianUserConfig.user_id).where(
+                        ObsidianUserConfig.enabled == True
+                    )  # noqa: E712
                 )
             )
             .scalars()

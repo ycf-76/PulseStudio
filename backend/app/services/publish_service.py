@@ -197,9 +197,7 @@ def _collect_image_item(item: Any, b64s: list[str], urls: list[str]) -> None:
                 return
 
 
-async def _artifact_images(
-    artifact: CreativeArtifact, user_id: str
-) -> tuple[list[str], list[str]]:
+async def _artifact_images(artifact: CreativeArtifact, user_id: str) -> tuple[list[str], list[str]]:
     """产物 → (base64 图片列表, 图片 URL 列表)；无可用素材抛 PublishContentError。"""
     if artifact.card_deck:
         try:

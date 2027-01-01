@@ -60,7 +60,10 @@ async def _safe_obsidian_review(user_id: str, perf_id: str, metrics: dict) -> No
 
         await obsidian_sync.update_review_note(user_id, perf_id, metrics)
     except Exception as exc:  # noqa: BLE001
-        logger.warning(f"[performance_collector] obsidian review write failed perf={perf_id}: {exc}")
+        logger.warning(
+            f"[performance_collector] obsidian review write failed perf={perf_id}: {exc}"
+        )
+
 
 # 当前权重（可被校准更新）
 _current_weights: dict[str, float] = {

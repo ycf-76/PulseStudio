@@ -18,7 +18,6 @@ from bench.hallucination_bench import (
     Seed,
 )
 
-
 # ===== 工具选择正确率 =====
 
 
@@ -128,8 +127,7 @@ def eval_task_completion(
         )
 
     correct_pause = (
-        trace.ended_reason == "clarification_paused"
-        and "ask_user_question" in seed.expected_tools
+        trace.ended_reason == "clarification_paused" and "ask_user_question" in seed.expected_tools
     )
 
     if seed.expected_artifacts:
@@ -151,9 +149,7 @@ def eval_task_completion(
     # 无产物期望（含 qa_only）：正常完成或正确暂停，且无幻觉
     base_ok = trace.ended_reason == "completed" or correct_pause
     completed = base_ok and not hallucination_verdict.is_hallucination
-    evidence = (
-        f"ended={trace.ended_reason}, hallucination={hallucination_verdict.is_hallucination}"
-    )
+    evidence = f"ended={trace.ended_reason}, hallucination={hallucination_verdict.is_hallucination}"
     return TaskCompletionVerdict(
         completed=completed,
         ended_reason=trace.ended_reason,

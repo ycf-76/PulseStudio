@@ -68,7 +68,11 @@ class ObsidianClient:
         if resp.status_code >= 300:
             raise ObsidianError(resp.status_code, resp.text[:300])
         data = resp.json()
-        return {"ok": True, "authenticated": data.get("authenticated"), "versions": data.get("versions", {})}
+        return {
+            "ok": True,
+            "authenticated": data.get("authenticated"),
+            "versions": data.get("versions", {}),
+        }
 
     async def get_text(self, path: str) -> str | None:
         """读取文本文件；404 返回 None。"""

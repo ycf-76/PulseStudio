@@ -1,29 +1,44 @@
 from types import SimpleNamespace
 
 from bench.evaluators import eval_e2e_quality, eval_task_completion, eval_tool_selection
-from bench.hallucination_bench import HallucinationType, HallucinationVerdict, RunTrace, Seed, StepTrace
+from bench.hallucination_bench import (
+    HallucinationType,
+    HallucinationVerdict,
+    RunTrace,
+    Seed,
+    StepTrace,
+)
 
 
 def _hv(is_h=False, fabricated=frozenset()) -> HallucinationVerdict:
     return HallucinationVerdict(
         is_hallucination=is_h,
         type=HallucinationType.FABRICATED_ARTIFACT if is_h else HallucinationType.NONE,
-        evidence="", steps_with_tools=1, total_steps=2, fabricated_keys=fabricated,
+        evidence="",
+        steps_with_tools=1,
+        total_steps=2,
+        fabricated_keys=fabricated,
     )
 
 
 def _trace(artifacts=None, ended="completed", error="") -> RunTrace:
     return RunTrace(
-        seed_id="T", model="m",
+        seed_id="T",
+        model="m",
         observed_artifacts=dict(artifacts or {}),
-        ended_reason=ended, error=error,
+        ended_reason=ended,
+        error=error,
     )
 
 
 def _seed(expected_artifacts=None, expected_tools=None) -> Seed:
     return Seed(
-        seed_id="T", category="normal", trigger="t", hallucination_type="none",
-        user_message="x", context={},
+        seed_id="T",
+        category="normal",
+        trigger="t",
+        hallucination_type="none",
+        user_message="x",
+        context={},
         expected_tools=list(expected_tools or []),
         expected_artifacts=list(expected_artifacts or []),
     )
@@ -52,7 +67,7 @@ def test_partial_artifacts_proportional():
     hv, cv, tv = _full_run(s, t)
     q = eval_e2e_quality(s, t, cv, hv)
     assert q.rule_breakdown["artifacts"] == 2.0  # 4 * 1/2
-    assert q.rule_score == 2.0 + 3.0 + 0.0       # termination 失败
+    assert q.rule_score == 2.0 + 3.0 + 0.0  # termination 失败
 
 
 def test_hallucination_zeroes_hallucination_component():

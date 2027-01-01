@@ -7,10 +7,11 @@ AAD 绑定 user_id:obsidian，跨用户搬运密文会解密失败。
 
 from __future__ import annotations
 
+from sqlalchemy import select
+
 from app.crypto.token_crypto import TokenCrypto, build_credential_aad
 from app.db.models import ObsidianUserConfig
 from app.db.session import AsyncSessionLocal
-from sqlalchemy import select
 
 _OBSIDIAN_PROVIDER = "obsidian"
 

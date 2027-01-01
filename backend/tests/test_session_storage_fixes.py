@@ -15,8 +15,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func
 from sqlalchemy import inspect as sa_inspect
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite://")
@@ -88,9 +89,7 @@ async def test_list_messages_returns_latest_not_oldest(session_db):
 async def test_list_messages_after_cursor_and_role(session_db):
     await _seed(session_db, 10)
 
-    rows = await chat_session.list_messages(
-        "s1", limit=3, after_id="MSG00000000000000000000005"
-    )
+    rows = await chat_session.list_messages("s1", limit=3, after_id="MSG00000000000000000000005")
     assert [r["content"] for r in rows] == ["m7", "m8", "m9"]
 
     only_user = await chat_session.list_messages("s1", role="user")
@@ -357,14 +356,15 @@ def test_truncation_pins_task_anchor():
     session._task_anchor = "原始任务：做一期咖啡视频"
     messages = [{"role": "system", "content": "SYS"}]
     messages += [
-        {"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"}
-        for i in range(70)
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(70)
     ]
 
     out = session._maybe_truncate_messages(messages)
 
     assert any(
-        m["role"] == "system" and "本轮任务锚点" in m["content"] and "做一期咖啡视频" in m["content"]
+        m["role"] == "system"
+        and "本轮任务锚点" in m["content"]
+        and "做一期咖啡视频" in m["content"]
         for m in out
     )
     assert len([m for m in out if m["role"] != "system"]) <= 59
@@ -410,11 +410,7 @@ def test_truncation_keeps_single_anchor_across_repeated_calls():
         messages.append({"role": "user", "content": f"m{i}"})
         messages = session._maybe_truncate_messages(messages)
 
-    anchors = [
-        m
-        for m in messages
-        if m["role"] == "system" and "[本轮任务锚点]" in m["content"]
-    ]
+    anchors = [m for m in messages if m["role"] == "system" and "[本轮任务锚点]" in m["content"]]
     assert len(anchors) == 1
     assert len([m for m in messages if m["role"] != "system"]) >= 55
 
@@ -428,9 +424,7 @@ async def test_reactor_preserves_preset_context_system_prompt():
     cm = ContextManager("s1")
     cm.set_system_prompt("SIDE PROMPT")
     cm.history.add_user_message("hi")
-    session = ReactorSession(
-        llm=_FinalLLM(), primitives=[], skills=[], system_prompt="DEFAULT"
-    )
+    session = ReactorSession(llm=_FinalLLM(), primitives=[], skills=[], system_prompt="DEFAULT")
 
     await session.run("hi", context_manager=cm)
 
@@ -440,9 +434,7 @@ async def test_reactor_preserves_preset_context_system_prompt():
 async def test_reactor_fills_empty_context_system_prompt():
     cm = ContextManager("s1")
     cm.history.add_user_message("hi")
-    session = ReactorSession(
-        llm=_FinalLLM(), primitives=[], skills=[], system_prompt="DEFAULT"
-    )
+    session = ReactorSession(llm=_FinalLLM(), primitives=[], skills=[], system_prompt="DEFAULT")
 
     await session.run("hi", context_manager=cm)
 
@@ -485,7 +477,9 @@ async def test_sqlite_cascade_delete_removes_messages():
         await db.flush()
         db.add(ChatSession(id="s1", user_id="u1", title="test"))
         await db.flush()
-        db.add(ChatMessage(id="MSG00000000000000000000001", session_id="s1", role="user", content="hi"))
+        db.add(
+            ChatMessage(id="MSG00000000000000000000001", session_id="s1", role="user", content="hi")
+        )
         await db.commit()
 
         session = await db.get(ChatSession, "s1")
@@ -493,9 +487,7 @@ async def test_sqlite_cascade_delete_removes_messages():
         await db.commit()
 
         count = await db.scalar(
-            select(func.count())
-            .select_from(ChatMessage)
-            .where(ChatMessage.session_id == "s1")
+            select(func.count()).select_from(ChatMessage).where(ChatMessage.session_id == "s1")
         )
         assert count == 0
 

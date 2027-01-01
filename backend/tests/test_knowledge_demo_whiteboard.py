@@ -7,9 +7,9 @@ synthesize_sentences 签名扩展（Task 6 裁定）、gaps.json 驱动静音拼
 import pytest
 
 from capabilities.video.skills.knowledge_demo import (
+    _WB_PROMPT,
     KnowledgeDemoInput,
     KnowledgeDemoSkill,
-    _WB_PROMPT,
 )
 
 
@@ -37,8 +37,9 @@ def test_wb_prompt_format_safe():
 
 def test_wb_prompt_icon_contract():
     from capabilities.video.services.wb_icons import ICONS
+
     assert '"icon"' in _WB_PROMPT
-    assert "bulb" in _WB_PROMPT            # 枚举名清单已注入
+    assert "bulb" in _WB_PROMPT  # 枚举名清单已注入
     assert "只准用清单内" in _WB_PROMPT
 
 
@@ -56,13 +57,18 @@ async def test_whiteboard_ppt_path_falls_back(monkeypatch, tmp_path):
 
     monkeypatch.setattr(skill, "_execute_slides", fake_slides)
     chunks = []
-    async for c in skill.execute({"topic": "t", "mode": "whiteboard",
-                                  "ppt_path": "x.pptx",
-                                  "_user_id": "u", "_workflow_id": "w"}):
+    async for c in skill.execute(
+        {
+            "topic": "t",
+            "mode": "whiteboard",
+            "ppt_path": "x.pptx",
+            "_user_id": "u",
+            "_workflow_id": "w",
+        }
+    ):
         chunks.append(c)
     assert chunks[-1]["success"] is True and chunks[-1]["mode"] == "slides"
-    assert chunks[-1]["degradation"] == [
-        "FAKE", "PPT 导入仅支持 slides 形态，已按 slides 出片"]
+    assert chunks[-1]["degradation"] == ["FAKE", "PPT 导入仅支持 slides 形态，已按 slides 出片"]
 
 
 @pytest.mark.asyncio
@@ -88,13 +94,13 @@ async def test_whiteboard_render_failure_falls_back(monkeypatch):
     monkeypatch.setattr(skill, "_execute_slides", fake_slides)
 
     chunks = []
-    async for c in skill.execute({"topic": "测试主题", "mode": "whiteboard",
-                                  "_user_id": "u", "_workflow_id": "w"}):
+    async for c in skill.execute(
+        {"topic": "测试主题", "mode": "whiteboard", "_user_id": "u", "_workflow_id": "w"}
+    ):
         chunks.append(c)
     assert chunks[-1]["success"] is True and chunks[-1]["mode"] == "slides"
     assert chunks[-1]["degradation"][0] == "FAKE_SLIDES"
-    assert any("回退 slides" in d and "render boom" in d
-               for d in chunks[-1]["degradation"])
+    assert any("回退 slides" in d and "render boom" in d for d in chunks[-1]["degradation"])
     assert any(c.get("event") == "whiteboard_render_failed" for c in chunks)
 
 
@@ -119,8 +125,7 @@ async def test_synthesize_sentences_forwards_rate_pitch(tmp_path, monkeypatch):
 
     captured = {}
 
-    async def fake_synth(text, out, voice="zh-CN-XiaoxiaoNeural",
-                         rate="+0%", pitch="+0Hz"):
+    async def fake_synth(text, out, voice="zh-CN-XiaoxiaoNeural", rate="+0%", pitch="+0Hz"):
         captured.update(voice=voice, rate=rate, pitch=pitch)
         return out
 
@@ -136,8 +141,9 @@ async def test_synthesize_sentences_forwards_rate_pitch(tmp_path, monkeypatch):
     assert durs == [1.0, 1.0] and notes == []
 
 
-async def _run_whiteboard(monkeypatch, preset: str, gaps_payload,
-                          wid: str = "w") -> tuple[dict, list, dict]:
+async def _run_whiteboard(
+    monkeypatch, preset: str, gaps_payload, wid: str = "w"
+) -> tuple[dict, list, dict]:
     """驱动 _execute_whiteboard 全链（打桩 LLM/TTS/渲染/拼接），返回
     (tts_kwargs, concat_parts, final_chunk)。gaps_payload 为 None 时不写
     gaps.json（模拟 v1/旧产物），为 "{}" 时写空文件（全豁免场景）。
@@ -183,9 +189,15 @@ async def _run_whiteboard(monkeypatch, preset: str, gaps_payload,
     monkeypatch.setattr(co, "compose_whiteboard_video", fake_noop)
 
     chunks = []
-    async for c in skill.execute({"topic": "测试主题", "mode": "whiteboard",
-                                  "preset": preset,
-                                  "_user_id": "u", "_workflow_id": wid}):
+    async for c in skill.execute(
+        {
+            "topic": "测试主题",
+            "mode": "whiteboard",
+            "preset": preset,
+            "_user_id": "u",
+            "_workflow_id": wid,
+        }
+    ):
         chunks.append(c)
     return captured, concat_parts, chunks[-1]
 
@@ -195,7 +207,9 @@ async def test_whiteboard_concat_uses_reencoded_path(monkeypatch):
     """whiteboard 拼接走重编码路径（音画同步，Review Focus 3）：
     _concat_audio_reencoded 被调、copy 版 _concat_audio 不被调。"""
     captured, _, final = await _run_whiteboard(
-        monkeypatch, "normal", gaps_payload='{"0": 0.35}',
+        monkeypatch,
+        "normal",
+        gaps_payload='{"0": 0.35}',
         wid="w-reenc",
     )
     assert final["success"] is True
@@ -233,7 +247,7 @@ async def test_concat_audio_reencoded_uses_lame_transcode(tmp_path, monkeypatch)
     assert cmd[cmd.index("-b:a") + 1] == "48k"
     assert cmd[cmd.index("-ar") + 1] == "24000"
     assert cmd[cmd.index("-ac") + 1] == "1"
-    assert "-c" not in cmd or "copy" not in cmd[cmd.index("-i") + 2:]
+    assert "-c" not in cmd or "copy" not in cmd[cmd.index("-i") + 2 :]
     list_file = tmp_path / "concat.txt"
     assert "n_000.mp3" in list_file.read_text(encoding="utf-8")
     assert "sil_000.mp3" in list_file.read_text(encoding="utf-8")
@@ -246,16 +260,21 @@ async def test_concat_audio_reencoded_uses_lame_transcode(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("preset,gap,rate", [
-    ("slow", 0.5, "-10%"),
-    ("normal", 0.35, "-8%"),
-    ("fast", 0.2, "-4%"),
-])
+@pytest.mark.parametrize(
+    "preset,gap,rate",
+    [
+        ("slow", 0.5, "-10%"),
+        ("normal", 0.35, "-8%"),
+        ("fast", 0.2, "-4%"),
+    ],
+)
 async def test_whiteboard_wires_gap_and_rate(monkeypatch, preset, gap, rate):
     """brief Step 1：_execute_whiteboard 调 synthesize_sentences 传
     sentence_gap/rate（preset 解析提到 TTS 前，spec §5.6）。"""
     captured, _, final = await _run_whiteboard(
-        monkeypatch, preset, gaps_payload='{"0": 0.35, "1": 0.35}',
+        monkeypatch,
+        preset,
+        gaps_payload='{"0": 0.35, "1": 0.35}',
         wid="w-gap",
     )
     assert final["success"] is True and final["mode"] == "whiteboard"
@@ -269,12 +288,18 @@ async def test_whiteboard_concat_inserts_silence_by_gaps(monkeypatch):
     （fallback 场景 3 句：title 2 句 + summary 1 句）。gaps.json 有条目 →
     静音经 _concat_audio_reencoded 重编码拼接（音画同步）。"""
     _, parts, final = await _run_whiteboard(
-        monkeypatch, "normal", gaps_payload='{"0": 0.35, "1": 0.35}',
+        monkeypatch,
+        "normal",
+        gaps_payload='{"0": 0.35, "1": 0.35}',
         wid="w-sil",
     )
     assert final["success"] is True
     assert [p.name for p in parts] == [
-        "n_000.mp3", "sil_000.mp3", "n_001.mp3", "sil_001.mp3", "n_002.mp3"
+        "n_000.mp3",
+        "sil_000.mp3",
+        "n_001.mp3",
+        "sil_001.mp3",
+        "n_002.mp3",
     ]
 
 
@@ -282,9 +307,7 @@ async def test_whiteboard_concat_inserts_silence_by_gaps(monkeypatch):
 @pytest.mark.parametrize("payload", [None, "{}"])
 async def test_whiteboard_concat_without_gaps_is_v1(monkeypatch, payload):
     """gaps.json 缺失/空 → 组装与 v1 一致（无静音插入）；拼接统一走重编码。"""
-    _, parts, final = await _run_whiteboard(
-        monkeypatch, "normal", payload, wid="w-v1"
-    )
+    _, parts, final = await _run_whiteboard(monkeypatch, "normal", payload, wid="w-v1")
     assert final["success"] is True
     assert [p.name for p in parts] == ["n_000.mp3", "n_001.mp3", "n_002.mp3"]
 
@@ -295,7 +318,7 @@ async def test_whiteboard_concat_with_broken_gaps_falls_back_to_v1(monkeypatch):
     转 dict 抛 TypeError）→ 静默回退 v1 组装（无静音插入），拼接仍走
     重编码路径成功出片（不 copy、不抛错）。"""
     captured, parts, final = await _run_whiteboard(
-        monkeypatch, "normal", gaps_payload='[1,2]', wid="w-bad"
+        monkeypatch, "normal", gaps_payload="[1,2]", wid="w-bad"
     )
     assert final["success"] is True and final["mode"] == "whiteboard"
     assert [p.name for p in parts] == ["n_000.mp3", "n_001.mp3", "n_002.mp3"]

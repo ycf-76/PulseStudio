@@ -310,9 +310,7 @@ class TopicPoolUserState(Base):
     is_favorited: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="0", nullable=False
     )
-    view_count: Mapped[int] = mapped_column(
-        Integer, default=0, server_default="0", nullable=False
-    )
+    view_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     is_hidden: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="0", nullable=False
     )
@@ -1143,9 +1141,7 @@ class ObsidianUserConfig(Base):
         String(256), default="PulseStudio/附件", nullable=False
     )
     ingest_dir: Mapped[str | None] = mapped_column(String(256), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )

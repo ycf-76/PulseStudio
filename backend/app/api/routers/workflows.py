@@ -54,9 +54,7 @@ class PublishRequest(BaseModel):
     workflow_id: str | None = Field(
         default=None, description="关联的创作会话/工作流 ID（用于发布表现归因）"
     )
-    topic: str | None = Field(
-        default=None, description="选题（不传则用标题）"
-    )
+    topic: str | None = Field(default=None, description="选题（不传则用标题）")
 
 
 async def _resolve_account(

@@ -338,9 +338,7 @@ async def _run_with_session_lock(session_id: str | None, fn):
 
     lock = SessionTurnLock(session_id)
     if not await lock.acquire():
-        raise HTTPException(
-            status_code=409, detail="会话正在处理中，请等待上一轮完成"
-        )
+        raise HTTPException(status_code=409, detail="会话正在处理中，请等待上一轮完成")
     try:
         return await fn()
     finally:
@@ -1025,9 +1023,7 @@ async def _agent_chat_impl(
         # 旧摘要没有游标时 summarized_count 不可信，按 0 处理以触发重新摘要。
         _has_summary_cursor = bool((_summary_meta or {}).get("summarized_until_id"))
         _last_summarized_count = (
-            ((_summary_meta or {}).get("summarized_count", 0) or 0)
-            if _has_summary_cursor
-            else 0
+            ((_summary_meta or {}).get("summarized_count", 0) or 0) if _has_summary_cursor else 0
         )
         _new_msgs_since_summary = _total_msg_count - _last_summarized_count
 

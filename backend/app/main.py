@@ -272,9 +272,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     )
                 )
                 if result.rowcount:
-                    logger.info(
-                        f"Backfilled topic_pool_user_states ({result.rowcount} rows)"
-                    )
+                    logger.info(f"Backfilled topic_pool_user_states ({result.rowcount} rows)")
             except Exception as e3:
                 logger.warning(f"topic_pool_user_states backfill skipped: {e3}")
             try:
@@ -407,11 +405,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.info("Scheduler held by another process, skip performance collector")
             _hstep("Perf collector", True, "delegated to lock holder")
         else:
+            from app.services.obsidian_sync import obsidian_sync_all
             from app.services.performance_collector import (
                 calibrate_weights,
                 collect_performance_7d,
             )
-            from app.services.obsidian_sync import obsidian_sync_all
             from capabilities.pool_monitor.scheduler import scheduler
 
             scheduler.add_job(
@@ -611,7 +609,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     else:
                         logger.debug(f"[lifespan] WeChat engine not logged in: user={_wx_uid}")
                 except Exception as _wx_e:
-                    logger.warning(f"[lifespan] WeChat engine restore failed for {_wx_uid}: {_wx_e}")
+                    logger.warning(
+                        f"[lifespan] WeChat engine restore failed for {_wx_uid}: {_wx_e}"
+                    )
             if _wx_restored > 0:
                 logger.info(f"✅ WeChat bot engines restored: {_wx_restored}")
                 _hstep("WeChat restore", True, f"{_wx_restored} engines")
@@ -690,9 +690,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             async def _on_video_job_event(outcome: str, job: dict) -> None:
                 """Video Worker 任务完成/失败 → 推送 SSE 事件给前端。"""
                 workflow_id = job.get("storyboard_id") or job.get("user_id", "")
-                event_type = (
-                    "video_job_succeeded" if outcome == "succeeded" else "video_job_failed"
-                )
+                event_type = "video_job_succeeded" if outcome == "succeeded" else "video_job_failed"
                 payload = {
                     "job_id": job["id"],
                     "job_type": job.get("job_type"),

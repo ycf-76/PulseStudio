@@ -95,10 +95,16 @@ def _project_payload(ws: dict, film_id: str) -> dict:
     tl = load_timeline(ws)
     errs = validate_timeline(tl)
     if errs:
-        raise HTTPException(status_code=422, detail={"message": "timeline 校验失败", "errors": errs})
+        raise HTTPException(
+            status_code=422, detail={"message": "timeline 校验失败", "errors": errs}
+        )
     assets_root = Path(ws["assets"]) / "gen"
     assets = (
-        sorted(_to_web(p) for p in assets_root.glob("*") if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"})
+        sorted(
+            _to_web(p)
+            for p in assets_root.glob("*")
+            if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
+        )
         if assets_root.is_dir()
         else []
     )
@@ -221,7 +227,13 @@ async def post_render(film_id: str, body: RenderIn) -> dict:
     if unknown:
         raise HTTPException(status_code=400, detail=f"未知 beat id：{unknown}")
     job_id = uuid.uuid4().hex[:12]
-    job = {"id": job_id, "film_id": film_id, "status": "queued", "beat_ids": body.beat_ids, "error": None}
+    job = {
+        "id": job_id,
+        "film_id": film_id,
+        "status": "queued",
+        "beat_ids": body.beat_ids,
+        "error": None,
+    }
     _JOBS[job_id] = job
     task = asyncio.create_task(_run_render_job(film_id, job_id, body.beat_ids))
     _PENDING.add(task)
@@ -275,8 +287,7 @@ async def post_export(film_id: str, body: ExportIn) -> dict:
     # 导出与渲染并发会读到半写 mp4 → 等本项目的渲染任务收尾（最多 30s）
     for _ in range(120):
         if not any(
-            j["film_id"] == film_id and j["status"] in {"queued", "running"}
-            for j in _JOBS.values()
+            j["film_id"] == film_id and j["status"] in {"queued", "running"} for j in _JOBS.values()
         ):
             break
         await asyncio.sleep(0.25)

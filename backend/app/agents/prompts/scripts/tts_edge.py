@@ -47,9 +47,7 @@ async def synthesize(
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    communicate = edge_tts.Communicate(
-        text, voice, rate=rate, volume=volume, pitch=pitch
-    )
+    communicate = edge_tts.Communicate(text, voice, rate=rate, volume=volume, pitch=pitch)
     await communicate.save(str(out))
     return out
 

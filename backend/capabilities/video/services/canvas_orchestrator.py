@@ -34,9 +34,7 @@ _SMALL_KINDS = {"title", "metric", "summary"}
 _CELL_PAD = 0.05  # 单元格内边距（占比）
 
 
-def layout_stations(
-    kinds: list[str], canvas_w: int, canvas_h: int
-) -> list[dict[str, float]]:
+def layout_stations(kinds: list[str], canvas_w: int, canvas_h: int) -> list[dict[str, float]]:
     """站点序列 → 蛇形网格布局（设计 §4C：LLM 不出坐标）。
 
     landscape（w≥h）→ 2 行 × ceil(n/2) 列，第 0 行左→右、第 1 行右→左；
@@ -138,8 +136,13 @@ def compile_timeline(
     解析；code 行在站时间窗内均摊。
     """
     if not boxes:
-        return {"camera": [], "stations": [], "total": max(0.0, total),
-                "move_dur": move_dur, "grow_dur": grow_dur}
+        return {
+            "camera": [],
+            "stations": [],
+            "total": max(0.0, total),
+            "move_dur": move_dur,
+            "grow_dur": grow_dur,
+        }
     canvas_w = max(b["x"] + b["w"] for b in boxes)
     canvas_h = max(b["y"] + b["h"] for b in boxes)
     vp_w, vp_h = canvas_w / 2, canvas_h / 2
@@ -162,13 +165,14 @@ def compile_timeline(
         else:
             nxt = next_sent_t(i)
             t0 = (float(nxt) if nxt is not None else float(total)) + 0.3
-        camera.append({
-            "t0": t0,
-            "cx": box["x"] + box["w"] / 2,
-            "cy": box["y"] + box["h"] / 2,
-            "zoom": min(vp_w * 0.9 / max(box["w"], 1e-6),
-                        vp_h * 0.9 / max(box["h"], 1e-6)),
-        })
+        camera.append(
+            {
+                "t0": t0,
+                "cx": box["x"] + box["w"] / 2,
+                "cy": box["y"] + box["h"] / 2,
+                "zoom": min(vp_w * 0.9 / max(box["w"], 1e-6), vp_h * 0.9 / max(box["h"], 1e-6)),
+            }
+        )
 
     def base_t(i: int) -> float:
         return camera[i]["t0"]
@@ -213,8 +217,12 @@ def compile_timeline(
                 emit("grow", t0, grow_dur, {"part": "node", "idx": len(node_t) - 1})
             for a, b in st.get("links") or []:
                 if a < len(node_t) and b < len(node_t):
-                    emit("stroke", max(node_t[a], node_t[b]) + 0.3, grow_dur,
-                         {"part": "link", "a": a, "b": b})
+                    emit(
+                        "stroke",
+                        max(node_t[a], node_t[b]) + 0.3,
+                        grow_dur,
+                        {"part": "link", "a": a, "b": b},
+                    )
         elif kind == "flow":
             step_t: list[float] = []
             for step in st.get("steps") or []:
@@ -222,8 +230,12 @@ def compile_timeline(
                 step_t.append(t0)
                 emit("grow", t0, grow_dur, {"part": "step", "idx": len(step_t) - 1})
             for k in range(len(step_t) - 1):
-                emit("stroke", max(step_t[k], step_t[k + 1]) + 0.3, grow_dur,
-                     {"part": "arrow", "a": k, "b": k + 1})
+                emit(
+                    "stroke",
+                    max(step_t[k], step_t[k + 1]) + 0.3,
+                    grow_dur,
+                    {"part": "arrow", "a": k, "b": k + 1},
+                )
         elif kind == "code":
             span_start = base_t(i)
             span_end = camera[i + 1]["t0"] if i + 1 < n_st else max(total, base_t(i) + 1.0)
@@ -232,15 +244,17 @@ def compile_timeline(
             n_lines = max(len(lines), 1)
             hl = set(st.get("highlight") or [])
             for k in range(len(lines)):
-                emit("type_hl" if k in hl else "type",
-                     span_start + k / n_lines * span, span / n_lines,
-                     {"part": "line", "idx": k})
+                emit(
+                    "type_hl" if k in hl else "type",
+                    span_start + k / n_lines * span,
+                    span / n_lines,
+                    {"part": "line", "idx": k},
+                )
         elif kind == "metric":
             emit("count", base_t(i), grow_dur * 2, {"part": "value"})
         elif kind == "summary":
             for j, point in enumerate(st.get("points") or []):
-                emit("grow", say_t(i, point.get("say", 0)), grow_dur,
-                     {"part": "point", "idx": j})
+                emit("grow", say_t(i, point.get("say", 0)), grow_dur, {"part": "point", "idx": j})
         out_stations.append({"index": i, "elements": elems})
 
     last_start = float(sent_starts[-1]) if sent_starts else 0.0
@@ -381,8 +395,7 @@ def _clip_text(text: str, max_units: float) -> str:
     return text
 
 
-def _icon_el(name: str, cx: float, cy: float, size: float, stroke: str,
-             grow: bool = False) -> str:
+def _icon_el(name: str, cx: float, cy: float, size: float, stroke: str, grow: bool = False) -> str:
     """手绘图标嵌入（spec §5.2/§5.4）：viewBox 24x24 的 resolve_icon path 经
     translate+scale 定位到 (cx,cy) 中心。
 
@@ -402,8 +415,7 @@ def _icon_el(name: str, cx: float, cy: float, size: float, stroke: str,
     s = size / 24.0
     sw = min(1.5, max(0.7, 72.0 / size))  # 有效笔宽 = sw×scale（首档 1.5×scale，scale=size/24）
     path_attrs = (
-        ' pathLength="100" style="stroke-dasharray:100;stroke-dashoffset:100"'
-        if grow else ""
+        ' pathLength="100" style="stroke-dasharray:100;stroke-dashoffset:100"' if grow else ""
     )
     return (
         f'<g class="wb-icon" transform="translate({cx - size / 2:.1f},{cy - size / 2:.1f}) '
@@ -413,8 +425,13 @@ def _icon_el(name: str, cx: float, cy: float, size: float, stroke: str,
 
 
 def _station_body(
-    st: dict[str, Any], box: dict[str, float], elems: list[dict[str, Any]],
-    accent: str, muted: str, soft: str, ink: str,
+    st: dict[str, Any],
+    box: dict[str, float],
+    elems: list[dict[str, Any]],
+    accent: str,
+    muted: str,
+    soft: str,
+    ink: str,
 ) -> str:
     """单站 DOM/SVG（按 timeline 元素序渲染，id 唯一真源 = timeline）。
 
@@ -428,18 +445,17 @@ def _station_body(
     title = _html_escape(str(st.get("title", "")))
 
     def heading() -> str:
-        return (
-            f'<div class="st-h" style="left:48px;top:28px;">{title}</div>'
-        )
+        return f'<div class="st-h" style="left:48px;top:28px;">{title}</div>'
 
-    def note(text: str, top: float, max_w: float, fs: float,
-             center: bool = False) -> str:
+    def note(text: str, top: float, max_w: float, fs: float, center: bool = False) -> str:
         """底部注释小字：来源=站内已有字段（首句），估宽截断确定性。"""
         txt = _html_escape(_clip_text(text, max_w / fs))
-        pos = (f"left:{w / 2:.0f}px;top:{top:.0f}px;transform:translateX(-50%);"
-               if center else f"left:48px;top:{top:.0f}px;")
-        return (f'<div class="st-note" style="{pos}font-size:{fs:.0f}px;">'
-                f'{txt}</div>')
+        pos = (
+            f"left:{w / 2:.0f}px;top:{top:.0f}px;transform:translateX(-50%);"
+            if center
+            else f"left:48px;top:{top:.0f}px;"
+        )
+        return f'<div class="st-note" style="{pos}font-size:{fs:.0f}px;">' f"{txt}</div>"
 
     if kind == "title":
         # 大标题 + 副标题 + 强调笔线 + 大主题图标（右侧偏置构图，字号自适应）
@@ -460,7 +476,7 @@ def _station_body(
                 parts.append(
                     f'<div class="t-sub" data-eid="{e["id"]}" '
                     f'style="left:76px;top:{line_y + 40:.0f}px;font-size:{fs_s:.1f}px;">'
-                    f'{_html_escape(sub_raw)}</div>'
+                    f"{_html_escape(sub_raw)}</div>"
                 )
         # 强调笔线（静态骨架，无 pathLength 不接动画——先例）+ 主题图标
         parts.append(
@@ -507,8 +523,7 @@ def _station_body(
         # 审查 Important-1：标题此前被 svg_parts 返回路径静默丢弃
         sents = list(st.get("sentences") or [])
         return (
-            heading()
-            + f'<svg class="st-svg" style="left:0;top:0;" '
+            heading() + f'<svg class="st-svg" style="left:0;top:0;" '
             f'width="{w:.0f}" height="{h:.0f}">{"".join(svg_parts)}</svg>'
             + (note(sents[0], h - 66, w - 96, 26) if sents else "")
         )
@@ -541,8 +556,14 @@ def _station_body(
                     f'stroke="{accent}" stroke-width="4" fill="none"/>'
                     f'<text x="{badge_cx:.0f}" y="{badge_cy + 9:.0f}" text-anchor="middle" '
                     f'class="num-t">{e["idx"] + 1}</text>'
-                    + _icon_el(step.get("icon"), cx, syj + sh * 0.36,
-                               min(56.0, sw * 0.26), accent, grow=True)
+                    + _icon_el(
+                        step.get("icon"),
+                        cx,
+                        syj + sh * 0.36,
+                        min(56.0, sw * 0.26),
+                        accent,
+                        grow=True,
+                    )
                     + f'<text x="{cx:.0f}" y="{syj + sh * 0.74:.0f}" text-anchor="middle" '
                     f'class="node-t" style="font-size:{fs_lab:.1f}px;">{label}</text></g>'
                 )
@@ -561,7 +582,7 @@ def _station_body(
                         f'pathLength="100" stroke="{accent}" stroke-width="5" fill="none" stroke-linecap="round"/>'
                         f'<line x1="{x_r - 20:.0f}" y1="{yy + 11:.0f}" x2="{x_r:.0f}" y2="{yy:.0f}" '
                         f'pathLength="100" stroke="{accent}" stroke-width="5" fill="none" stroke-linecap="round"/>'
-                        f'</g>'
+                        f"</g>"
                     )
         # heading div 移出 svg（现状先例，Review Focus 5）
         return (
@@ -604,15 +625,13 @@ def _station_body(
             f'<rect x="36" y="94" width="{w - 72:.0f}" height="{frame_h:.0f}" rx="18" '
             f'stroke="{ink}" stroke-width="4" fill="none"/>'
             f'<rect x="46" y="104" width="{w - 92:.0f}" height="{max(frame_h - 20, 30):.0f}" rx="14" '
-            f'stroke="{ink}" stroke-width="3" fill="none"/>'
-            + "".join(hl_underlines)
-            + f'</svg>'
+            f'stroke="{ink}" stroke-width="3" fill="none"/>' + "".join(hl_underlines) + f"</svg>"
         )
         for e in elems:
             if e.get("part") == "line" and e.get("idx", 0) < len(lines):
                 idx = e["idx"]
                 txt = _html_escape(str(lines[idx])) or " "
-                hl = ' hl' if e["anim"] == "type_hl" else ""
+                hl = " hl" if e["anim"] == "type_hl" else ""
                 parts.append(
                     f'<div class="code-line{hl}" data-eid="{e["id"]}" data-text="{txt}" '
                     f'data-ln="{idx + 1}" '
@@ -640,7 +659,7 @@ def _station_body(
                     f'<div class="m-val" data-eid="{e["id"]}" data-unit="{unit}" data-value="{_html_escape(st.get("value", 0))}" '
                     f'data-dec="{dec}" style="left:{w * 0.5:.0f}px;top:{h * 0.36:.0f}px;'
                     f'font-size:{fs_v:.0f}px;transform:translateX(-50%);">'
-                    f'0{unit}</div>'
+                    f"0{unit}</div>"
                 )
         sents = list(st.get("sentences") or [])
         if sents:
@@ -709,7 +728,7 @@ def _hand_layer(ink: str, accent: str) -> str:
         f'<path d="M-7.5,-122 L7.5,-122 L7.5,-133 L-7.5,-133 Z" fill="#b9b3a6"/>'
         f'<path d="M-7.5,-133 L7.5,-133 L7.5,-146 Q7.5,-152 1.5,-152 '
         f'L-1.5,-152 Q-7.5,-152 -7.5,-146 Z" fill="#e6907f"/>'
-        f'</g></svg></div>'
+        f"</g></svg></div>"
     )
 
 
@@ -730,13 +749,18 @@ def build_scene_html(
         if i >= len(boxes) or i >= len(scene.get("stations", [])):
             break
         body = _station_body(
-            scene["stations"][i], boxes[i], stl["elements"],
-            th["accent"], th["muted"], th["soft"], th["ink"],
+            scene["stations"][i],
+            boxes[i],
+            stl["elements"],
+            th["accent"],
+            th["muted"],
+            th["soft"],
+            th["ink"],
         )
         b = boxes[i]
         stations_html.append(
             f'<div class="st" style="left:{b["x"]:.0f}px;top:{b["y"]:.0f}px;width:{b["w"]:.0f}px;height:{b["h"]:.0f}px;">'
-            f'{body}</div>'
+            f"{body}</div>"
         )
     style = f"""
 * {{ margin:0; padding:0; box-sizing:border-box; }}
@@ -1023,11 +1047,17 @@ def _fallback_scene(topic: str, content: str) -> dict[str, Any]:
     return {
         "theme": "whiteboard",
         "stations": [
-            {"kind": "title", "title": topic, "subtitle": "",
-             "sentences": [f"今天讲{topic}。", content[:100] or f"关于{topic}的核心内容。"]},
-            {"kind": "summary",
-             "points": [{"text": content[:60] or topic, "say": 0}],
-             "sentences": [content[:100] or f"以上就是{topic}的核心要点。"]},
+            {
+                "kind": "title",
+                "title": topic,
+                "subtitle": "",
+                "sentences": [f"今天讲{topic}。", content[:100] or f"关于{topic}的核心内容。"],
+            },
+            {
+                "kind": "summary",
+                "points": [{"text": content[:60] or topic, "say": 0}],
+                "sentences": [content[:100] or f"以上就是{topic}的核心要点。"],
+            },
         ],
     }
 
@@ -1165,17 +1195,22 @@ async def render_canvas_video(
     out_path = _Path(out_path)
     frames_dir = _Path(frames_dir)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    n = await asyncio.to_thread(
-        _render_frames_sync, html, total, frames_dir, fps, width, height
-    )
+    n = await asyncio.to_thread(_render_frames_sync, html, total, frames_dir, fps, width, height)
     from capabilities.video.skills.smart_cut import _run_ffmpeg
 
     cmd = [
-        "ffmpeg", "-y",
-        "-framerate", str(fps),
-        "-i", str(frames_dir / "f_%05d.png"),
-        "-c:v", "libx264", "-pix_fmt", "yuv420p",
-        "-movflags", "+faststart",
+        "ffmpeg",
+        "-y",
+        "-framerate",
+        str(fps),
+        "-i",
+        str(frames_dir / "f_%05d.png"),
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
         str(out_path),
     ]
     await _run_ffmpeg(cmd)
@@ -1249,9 +1284,19 @@ async def compose_whiteboard_video(
         n_sfx += 1
     if n_sfx == 0:
         cmd = [
-            "ffmpeg", "-y", *inputs,
-            "-map", "0:v", "-map", "1:a",
-            "-c:v", "copy", "-c:a", "aac", "-shortest", str(out_path),
+            "ffmpeg",
+            "-y",
+            *inputs,
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(out_path),
         ]
     else:
         mix_labels = "".join(f"[s{i}]" for i in range(2, 2 + n_sfx))
@@ -1261,9 +1306,21 @@ async def compose_whiteboard_video(
             + f"amix=inputs={n_sfx + 1}:duration=first:normalize=0[aout]"
         )
         cmd = [
-            "ffmpeg", "-y", *inputs, "-filter_complex", fc,
-            "-map", "0:v", "-map", "[aout]",
-            "-c:v", "copy", "-c:a", "aac", "-shortest", str(out_path),
+            "ffmpeg",
+            "-y",
+            *inputs,
+            "-filter_complex",
+            fc,
+            "-map",
+            "0:v",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(out_path),
         ]
     await _run_ffmpeg(cmd)
     return Path(out_path)

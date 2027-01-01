@@ -51,9 +51,7 @@ class SessionTurnLock:
         self._key = f"{_PREFIX}{session_id}"
         self._token = uuid.uuid4().hex
         self._ttl = ttl
-        self._renew_interval = (
-            renew_interval if renew_interval is not None else max(30.0, ttl / 3)
-        )
+        self._renew_interval = renew_interval if renew_interval is not None else max(30.0, ttl / 3)
         self._renew_task: asyncio.Task | None = None
         self._held = False
 
@@ -69,13 +67,9 @@ class SessionTurnLock:
             return True
 
         try:
-            ok = await redis_client._backend().set(
-                self._key, self._token, nx=True, ex=self._ttl
-            )
+            ok = await redis_client._backend().set(self._key, self._token, nx=True, ex=self._ttl)
         except Exception as exc:  # noqa: BLE001 - Redis 故障不能阻断对话
-            logger.warning(
-                "[session-lock] redis acquire failed, process-local only: %s", exc
-            )
+            logger.warning("[session-lock] redis acquire failed, process-local only: %s", exc)
             return True
 
         if not ok:
@@ -108,9 +102,7 @@ class SessionTurnLock:
                     logger.debug("[session-lock] renew failed: %s", exc)
                     continue
                 if not renewed:
-                    logger.warning(
-                        "[session-lock] lock lost, stop renewing: %s", self.session_id
-                    )
+                    logger.warning("[session-lock] lock lost, stop renewing: %s", self.session_id)
                     return
 
         self._renew_task = asyncio.create_task(
@@ -129,8 +121,6 @@ class SessionTurnLock:
         if not redis_client.is_connected:
             return
         try:
-            await redis_client._backend().eval(
-                _RELEASE_SCRIPT, 1, self._key, self._token
-            )
+            await redis_client._backend().eval(_RELEASE_SCRIPT, 1, self._key, self._token)
         except Exception as exc:  # noqa: BLE001 - 锁会随 TTL 过期
             logger.debug("[session-lock] redis release failed: %s", exc)

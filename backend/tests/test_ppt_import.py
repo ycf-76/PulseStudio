@@ -31,9 +31,7 @@ def _make_pptx(tmp_path: Path) -> Path:
 
 def test_soffice_missing_returns_structured_error(tmp_path, monkeypatch):
     """Review Focus 4：soffice 不可用 → 结构化错误 + hint，不抛异常。"""
-    monkeypatch.setattr(
-        "capabilities.video.services.ppt_import.find_soffice", lambda: None
-    )
+    monkeypatch.setattr("capabilities.video.services.ppt_import.find_soffice", lambda: None)
     fake = tmp_path / "a.pptx"
     fake.write_bytes(b"x")
     r = import_ppt(fake, tmp_path)

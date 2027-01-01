@@ -22,15 +22,15 @@ from capabilities.video.skills.smart_cut import _run_ffmpeg
 COMPONENTS: dict[str, dict[str, dict[str, tuple[type, bool]]]] = {
     "curve_draw": {
         "params": {
-            "points": (list, True),   # [[x, y], ...] 页面像素坐标折线
-            "color": (str, True),     # 描边色（对齐 deck theme accent）
-            "width": (int, False),    # 描边宽 px（默认 6）
+            "points": (list, True),  # [[x, y], ...] 页面像素坐标折线
+            "color": (str, True),  # 描边色（对齐 deck theme accent）
+            "width": (int, False),  # 描边宽 px（默认 6）
             "speed": (float, False),  # 绘制速度倍率（默认 1.0）
         }
     },
     "connector_draw": {
         "params": {
-            "path": (list, True),     # [[x, y], ...] 描边路径
+            "path": (list, True),  # [[x, y], ...] 描边路径
             "color": (str, True),
             "width": (int, False),
             "speed": (float, False),
@@ -142,10 +142,18 @@ async def render_component_clip(
     from pathlib import Path as _P
 
     cmd = [
-        "ffmpeg", "-y",
-        "-framerate", str(fps),
-        "-i", (frames_dir / "f_%04d.png").as_posix(),
-        "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p",
+        "ffmpeg",
+        "-y",
+        "-framerate",
+        str(fps),
+        "-i",
+        (frames_dir / "f_%04d.png").as_posix(),
+        "-c:v",
+        "libx264",
+        "-preset",
+        "fast",
+        "-pix_fmt",
+        "yuv420p",
         str(out_path),
     ]
     await _run_ffmpeg(cmd)

@@ -424,10 +424,7 @@ def _slide_layers_plan_v2(
         edges = list(fl.get("connectors") or [])
         if not edges:
             # 缺省相邻连线（最终审查 I3）：无 connectors 时箭头必须出现
-            edges = [
-                {"from": k, "to": k + 1}
-                for k in range(max(len(steps) - 1, 0))
-            ]
+            edges = [{"from": k, "to": k + 1} for k in range(max(len(steps) - 1, 0))]
         edge_t0 = base_t0 + len(steps) * stagger
         for k in range(len(edges)):
             layers.append(
@@ -591,11 +588,12 @@ def _slide_html(
     b_sel = -1
     if only_layer and only_layer.startswith("b") and only_layer[1:].isdigit():
         b_sel = int(only_layer[1:])
-    transparent = only_layer == "head" or b_sel >= 0 or bool(
-        only_layer
-        and (
-            only_layer.startswith(("chart", "metric", "flow"))
-            or only_layer == "__blank__"
+    transparent = (
+        only_layer == "head"
+        or b_sel >= 0
+        or bool(
+            only_layer
+            and (only_layer.startswith(("chart", "metric", "flow")) or only_layer == "__blank__")
         )
     )
     body_bg_css = "transparent" if transparent else t["body_bg"]
@@ -847,9 +845,7 @@ def _slide_blocks_html(
                 for d in data
             )
             body = f'<div class="chart-area">{cols}</div>'
-        html_parts.append(
-            f'<div class="blk" id="blk-chart" style="visibility:{vis}">{body}</div>'
-        )
+        html_parts.append(f'<div class="blk" id="blk-chart" style="visibility:{vis}">{body}</div>')
         css_parts.append(
             f".blk {{ margin-top:{blk_mt}px; }}\n"
             f".chart-area {{ display:flex; align-items:flex-end; gap:36px;"
@@ -883,16 +879,15 @@ def _slide_blocks_html(
         nodes_html = "".join(
             f'<div class="flow-node" id="flow_node{k}" '
             f'style="left:{cx - box_w / 2:.0f}px;top:{cy - box_h / 2:.0f}px;'
-            f'width:{box_w:.0f}px;height:{box_h:.0f}px;'
+            f"width:{box_w:.0f}px;height:{box_h:.0f}px;"
             f"visibility:"
             f"{'visible' if (sel is None or sel == f'flow_node{k}') else 'hidden'}\">"
             f"{_esc(str(s.get('label') or ''))}</div>"
             for k, (s, (cx, cy)) in enumerate(zip(steps, centers))
         )
-        pairs = [
-            (int(c.get("from", k)), int(c.get("to", k + 1)))
-            for k, c in enumerate(conns)
-        ] or [(k, k + 1) for k in range(max(len(steps) - 1, 0))]
+        pairs = [(int(c.get("from", k)), int(c.get("to", k + 1))) for k, c in enumerate(conns)] or [
+            (k, k + 1) for k in range(max(len(steps) - 1, 0))
+        ]
         w, h = int(content_w), rows * cell_h
 
         def _edge_point(
@@ -932,7 +927,7 @@ def _slide_blocks_html(
         html_parts.append(
             f'<div class="blk blk-flow" id="blk-flow" style="visibility:{vis_flow};'
             f'width:{content_w}px;height:{h}px">'
-            f'{nodes_html}'
+            f"{nodes_html}"
             f'<svg class="flow-edges" viewBox="0 0 {w} {h}">'
             f'<defs><marker id="flow-arrow" markerWidth="10" markerHeight="10" '
             f'refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" '

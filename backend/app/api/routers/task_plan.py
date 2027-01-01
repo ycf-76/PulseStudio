@@ -47,7 +47,9 @@ class CreatePlanItem(BaseModel):
         max_length=64,
         description="已有作品 ID（artifact:ca_xxx 或作品记录 id）；空=自动生成",
     )
-    platform: str | None = Field(None, max_length=32, description="目标平台；空取 plan_config.platform")
+    platform: str | None = Field(
+        None, max_length=32, description="目标平台；空取 plan_config.platform"
+    )
 
 
 class CreatePlanRequest(BaseModel):

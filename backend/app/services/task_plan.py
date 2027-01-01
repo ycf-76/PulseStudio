@@ -21,6 +21,7 @@ from sqlalchemy import select
 from sqlalchemy import update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.chat_agent import ChatAgent
 from app.config import get_settings
 from app.db.models import (
     TaskItem,
@@ -30,7 +31,6 @@ from app.db.models import (
     TaskRun,
     TaskRunStatus,
 )
-from app.agents.chat_agent import ChatAgent
 from app.db.session import AsyncSessionLocal
 from app.services import chat_session, publish_service
 from app.services.creative_artifact import (
@@ -68,6 +68,7 @@ def _build_generation_prompt(item: TaskItem) -> str:
         "- 输出要求：标题 + 正文 + 标签 + card_draft（pages 数组，调用现有卡片技能产出）。\n"
         "- 只生成这一条内容，不要发布、不要询问澄清、不要修改其他作品。"
     )
+
 
 # 后台执行协程强引用池：事件循环对 Task 仅持弱引用，不持强引用可能被 GC 静默回收
 _pipeline_tasks: set[asyncio.Task] = set()
@@ -124,6 +125,7 @@ async def _run_item_pipeline(item_id: str) -> None:
                     await db.commit()
         except Exception as e2:
             logger.exception(f"[task_plan] pipeline recovery failed item={item_id}: {e2}")
+
 
 # 上海时区（plan_time 的 HH:MM 按此时区解释）
 _TZ_SH = timezone(timedelta(hours=8))
@@ -593,7 +595,9 @@ class TaskPlanService:
             run.detail = detail
             await self.db.commit()
 
-            ok, msg = await publish_service.check_publish_login_state(platform, video_path=video_path)
+            ok, msg = await publish_service.check_publish_login_state(
+                platform, video_path=video_path
+            )
             if not ok:
                 await self._fail_item(item, plan, msg, run=run, pause_plan=True, no_retry=True)
                 await self.db.commit()
@@ -822,7 +826,9 @@ class TaskPlanService:
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"[task_plan] save card draft artifact failed: {e}")
         if not artifact_id:
-            await self._write_generation_messages(item, prompt, result.message or "未产出草稿", None)
+            await self._write_generation_messages(
+                item, prompt, result.message or "未产出草稿", None
+            )
             raise GenerationError("生成未产出卡片草稿")
 
         artifact = load_artifact(artifact_id)

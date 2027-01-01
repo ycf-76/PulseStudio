@@ -52,10 +52,16 @@ class CategoryMeta:
 
 CATEGORY_META: dict[SkillCategory, CategoryMeta] = {
     SkillCategory.CREATE: CategoryMeta(
-        "创作", "🎨", "文案/卡片/图文/视频脚本", ("compose_card_deck", "generate_video", "card_xiaohongshu")
+        "创作",
+        "🎨",
+        "文案/卡片/图文/视频脚本",
+        ("compose_card_deck", "generate_video", "card_xiaohongshu"),
     ),
     SkillCategory.ANALYZE: CategoryMeta(
-        "分析", "🔍", "诊断/复盘/数据/竞品分析", ("vl_analyze", "comment_insights", "topic_evaluator")
+        "分析",
+        "🔍",
+        "诊断/复盘/数据/竞品分析",
+        ("vl_analyze", "comment_insights", "topic_evaluator"),
     ),
     SkillCategory.OPERATE: CategoryMeta(
         "运营", "📊", "画像/排期/热点/策略", ("xhs_search", "content_calendar", "spawn_agent")

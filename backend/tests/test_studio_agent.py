@@ -237,7 +237,9 @@ async def test_finish_requires_render_and_clean_review(monkeypatch, tmp_path):
     ws = _make_ws(monkeypatch, tmp_path, "agent_d")
     render_calls = []
 
-    def fake_render(scene_html, frames_dir, duration, fps, width, height, audio_path, out_video, *args, **kw):
+    def fake_render(
+        scene_html, frames_dir, duration, fps, width, height, audio_path, out_video, *args, **kw
+    ):
         render_calls.append(duration)
         Path(out_video).write_bytes(b"fake mp4")
         return SimpleNamespace(count=8, fps=float(fps), elapsed=0.1)
@@ -286,7 +288,9 @@ async def test_render_review_fix_loop_budget(monkeypatch, tmp_path):
     ws = _make_ws(monkeypatch, tmp_path, "agent_e")
     render_calls = []
 
-    def fake_render(scene_html, frames_dir, duration, fps, width, height, audio_path, out_video, *args, **kw):
+    def fake_render(
+        scene_html, frames_dir, duration, fps, width, height, audio_path, out_video, *args, **kw
+    ):
         render_calls.append(duration)
         Path(out_video).write_bytes(b"fake mp4")
         return SimpleNamespace(count=8, fps=float(fps), elapsed=0.1)
@@ -325,7 +329,9 @@ def _install_stubs(monkeypatch, review_queue=None):
     """在 studio_agent 命名空间内钉 render/review；review_queue 依序回放。"""
     renders, reviews = [], []
 
-    def fake_render(scene_html, frames_dir, duration, fps, width, height, audio_path, out_video, *args, **kw):
+    def fake_render(
+        scene_html, frames_dir, duration, fps, width, height, audio_path, out_video, *args, **kw
+    ):
         renders.append(duration)
         Path(out_video).write_bytes(b"fake mp4")
         return SimpleNamespace(count=8, fps=float(fps), elapsed=0.1)
@@ -1045,7 +1051,9 @@ async def test_render_accepts_mixed_audio(monkeypatch, tmp_path):
 
     captured = []
 
-    def fake_render(scene_html, frames_dir, duration, fps, width, height, audio_path, out_video, *args, **kw):
+    def fake_render(
+        scene_html, frames_dir, duration, fps, width, height, audio_path, out_video, *args, **kw
+    ):
         captured.append(audio_path)
         return SimpleNamespace(
             frames_dir=frames_dir, count=1, fps=fps, elapsed=0.0, video_path=out_video

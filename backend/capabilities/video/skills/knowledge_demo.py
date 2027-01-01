@@ -55,7 +55,9 @@ class KnowledgeDemoInput(BaseModel):
         default=False, description="PPT 重排模式：True=解析重建为动画结构（低保真）"
     )
     voice: str = Field(default="zh-CN-XiaoxiaoNeural", description="TTS 音色")
-    aspect: str = Field(default="landscape", description="画幅 landscape=1920x1080 / portrait=1080x1920")
+    aspect: str = Field(
+        default="landscape", description="画幅 landscape=1920x1080 / portrait=1080x1920"
+    )
     deck_theme: str = Field(default="auto", description="幻灯片主题（透传 deck 渲染）")
     max_slides: int = Field(default=8, description="页数上限")
     mode: str = Field(
@@ -93,9 +95,7 @@ def aggregate_page_durations(
     return out
 
 
-def _pad_page_durations(
-    durs: list[float], n_pages: int, default: float
-) -> list[float]:
+def _pad_page_durations(durs: list[float], n_pages: int, default: float) -> list[float]:
     """页时长补齐到层数（无句页给默认时长，层-时长契约对齐）。"""
     out = [float(d) for d in durs[:n_pages]]
     while len(out) < n_pages:
@@ -166,9 +166,7 @@ async def _synthesize_sentence(
 ) -> Path:
     from app.agents.prompts.scripts.tts_edge import synthesize
 
-    return await synthesize(
-        text=text, output_path=output_path, voice=voice, rate=rate, pitch=pitch
-    )
+    return await synthesize(text=text, output_path=output_path, voice=voice, rate=rate, pitch=pitch)
 
 
 async def _probe_sentence_duration(path: Path) -> float:
@@ -279,7 +277,8 @@ _DEMO_PROMPT = """你是知识点讲解视频的脚本与分镜师。基于内�
 # icon 枚举名清单（Task 7）用常量段拼接注入：本 prompt 是 replace 模板（非
 # .format/f-string），字面 JSON 花括号不能进 f-string，故分段拼接常量。
 _WB_ICON_NAMES = ", ".join(sorted(ICONS))
-_WB_PROMPT = ("""你是知识点讲解视频的脚本与分镜师。基于内容输出"白板推演"场景图 JSON。
+_WB_PROMPT = (
+    """你是知识点讲解视频的脚本与分镜师。基于内容输出"白板推演"场景图 JSON。
 
 硬性要求：
 1. 只输出 JSON，无 markdown 包裹、无解释。
@@ -302,8 +301,8 @@ _WB_PROMPT = ("""你是知识点讲解视频的脚本与分镜师。基于内容
 5. say 是站内句索引（0 起）：该元素在第几句被讲到时生长。
 6. icon 是 nodes/steps/points 元素的可选字段：只准用清单内名字，可不加。
    可用名字："""
-   + _WB_ICON_NAMES
-   + """
+    + _WB_ICON_NAMES
+    + """
 7. 技术主题必须有 1 个 code 站（5-10 行真实可读代码）；有数据才加
    metric；结尾用 summary 收束。
 8. 禁止输出坐标/颜色/HTML/动画代码/上述之外任何字段；站点 ≤6。
@@ -311,7 +310,8 @@ _WB_PROMPT = ("""你是知识点讲解视频的脚本与分镜师。基于内容
 
 内容：
 {content}
-""")
+"""
+)
 
 
 def _extract_json(raw: str) -> dict[str, Any] | None:
@@ -389,8 +389,10 @@ async def _wire_components(
             data = list(blk.get("data") or [])
             vmax = max((float(d.get("value") or 0) for d in data), default=1.0) or 1.0
             pts = [
-                [120 + k * (width - 240) / max(len(data) - 1, 1),
-                 height * 0.72 - (float(d.get("value") or 0) / vmax) * height * 0.3]
+                [
+                    120 + k * (width - 240) / max(len(data) - 1, 1),
+                    height * 0.72 - (float(d.get("value") or 0) / vmax) * height * 0.3,
+                ]
                 for k, d in enumerate(data)
             ]
             params["points"] = pts
@@ -398,8 +400,7 @@ async def _wire_components(
         # 降级目标层：component 失败必须回写 wipe/enter（否则 _build_layers_cmd
         # 对无 clip 的 component 层 KeyError 中断出片——最终审查 C3b）
         target = next(
-            (ly for ly in layers_pages[i]
-             if ly.get("name") in ("chart", "flow_edge0")), None
+            (ly for ly in layers_pages[i] if ly.get("name") in ("chart", "flow_edge0")), None
         )
         errs = validate_params(name, params)
         if errs:
@@ -472,8 +473,7 @@ class KnowledgeDemoSkill(Skill):
             async for chunk in self._execute_slides(parsed, user_id, workflow_id):
                 chunks.append(chunk)
             # note 仅追加到成功 chunk（slides 失败时不污染 error chunk）
-            if (chunks and isinstance(chunks[-1], dict)
-                    and chunks[-1].get("success") is True):
+            if chunks and isinstance(chunks[-1], dict) and chunks[-1].get("success") is True:
                 last = chunks[-1]
                 deg = list(last.get("degradation") or [])
                 deg.append("PPT 导入仅支持 slides 形态，已按 slides 出片")
@@ -524,9 +524,7 @@ class KnowledgeDemoSkill(Skill):
                     if not sl.get("sentences"):
                         sl["sentences"] = [
                             f"{sl.get('title', '')}。" if sl.get("title") else "",
-                            *[
-                                f"{b}。" for b in (sl.get("bullets") or [])
-                            ],
+                            *[f"{b}。" for b in (sl.get("bullets") or [])],
                         ]
                         sl["sentences"] = [s for s in sl["sentences"] if s]
             else:
@@ -545,9 +543,11 @@ class KnowledgeDemoSkill(Skill):
                             content=(
                                 f"已有 {len(images)} 页幻灯片（顺序固定），"
                                 "每页 title 用原页主题、sentences 为该页旁白。"
-                                + ("讲稿参考：" + parsed.transcript[:4000]
-                                   if parsed.transcript else
-                                   "主题：" + parsed.topic)
+                                + (
+                                    "讲稿参考：" + parsed.transcript[:4000]
+                                    if parsed.transcript
+                                    else "主题：" + parsed.topic
+                                )
                             ),
                         ),
                     )
@@ -560,8 +560,12 @@ class KnowledgeDemoSkill(Skill):
                 # 页数补齐：images 数为准
                 while len(slides) < len(images):
                     slides.append(
-                        {"title": f"第 {len(slides) + 1} 页", "bullets": [],
-                         "sentences": [], "image": images[len(slides)]}
+                        {
+                            "title": f"第 {len(slides) + 1} 页",
+                            "bullets": [],
+                            "sentences": [],
+                            "image": images[len(slides)],
+                        }
                     )
                 for i, sl in enumerate(slides):
                     sl.setdefault("image", images[i] if i < len(images) else None)
@@ -590,8 +594,11 @@ class KnowledgeDemoSkill(Skill):
                 degradation.append("LLM 脚本失败 → 纯要点页")
                 theme = parsed.deck_theme if parsed.deck_theme != "auto" else "midnight"
                 slides = [
-                    {"title": parsed.topic or "知识点", "bullets": [content[:60]],
-                     "sentences": [content[:120]]}
+                    {
+                        "title": parsed.topic or "知识点",
+                        "bullets": [content[:60]],
+                        "sentences": [content[:120]],
+                    }
                 ]
 
         _apply_anim_map(slides, anim_map)
@@ -612,9 +619,7 @@ class KnowledgeDemoSkill(Skill):
         degradation.extend(tts_notes)
         page_durations = aggregate_page_durations(pages_sentences, sent_durs)
         # 层-时长契约对齐：无句页补默认时长（最终审查 I2）
-        page_durations = _pad_page_durations(
-            page_durations, len(slides), float(cfg["count_dur"])
-        )
+        page_durations = _pad_page_durations(page_durations, len(slides), float(cfg["count_dur"]))
         if sum(page_durations) <= 0:
             yield {
                 "event": "tts_failed",
@@ -638,9 +643,7 @@ class KnowledgeDemoSkill(Skill):
         layers_pages = await _render_layers_async(
             slides, work_dir / "deck_layers", width, height, theme, cfg
         )
-        comp_notes = await _wire_components(
-            slides, layers_pages, work_dir / "comp", width, height
-        )
+        comp_notes = await _wire_components(slides, layers_pages, work_dir / "comp", width, height)
         degradation.extend(comp_notes)
         layers_pages = apply_say_at(layers_pages, starts, page_durations)
 
@@ -697,9 +700,7 @@ class KnowledgeDemoSkill(Skill):
             render_canvas_video,
         )
 
-        width, height = (
-            (1920, 1080) if parsed.aspect != "portrait" else (1080, 1920)
-        )
+        width, height = (1920, 1080) if parsed.aspect != "portrait" else (1080, 1920)
         degradation: list[str] = []
         scope_dir = scoped_dir(_OUTPUT_DIR / "knowledge_demo", user_id, workflow_id)
         work_dir = scope_dir / "build"
@@ -708,8 +709,7 @@ class KnowledgeDemoSkill(Skill):
         # ── 1) LLM 场景图 → 白名单校验/兜底 ──
         content = parsed.transcript.strip() or parsed.topic.strip()
         if not content:
-            yield {"success": False,
-                   "error": "knowledge_demo requires topic/transcript"}
+            yield {"success": False, "error": "knowledge_demo requires topic/transcript"}
             return
         raw = None
         llm = _resolve_llm()
@@ -720,7 +720,8 @@ class KnowledgeDemoSkill(Skill):
                 await llm_prompt_to_text(
                     # _WB_PROMPT 含字面 JSON 示例，用 replace 注入内容（.format
                     # 会被示例花括号炸掉——e2e 实测 KeyError 教训）
-                    llm, _WB_PROMPT.replace("{content}", content[:8000])
+                    llm,
+                    _WB_PROMPT.replace("{content}", content[:8000]),
                 )
             )
         scene, notes = parse_scene(raw, parsed.topic, content)
@@ -743,9 +744,7 @@ class KnowledgeDemoSkill(Skill):
             "fast": (0.2, "-4%"),
         }.get(preset, (0.35, "-8%"))
         stations_sentences = [list(s.get("sentences") or []) for s in stations]
-        sentences = [
-            str(x) for page in stations_sentences for x in page if str(x).strip()
-        ]
+        sentences = [str(x) for page in stations_sentences for x in page if str(x).strip()]
         if not sentences:
             yield {"success": False, "error": "script has no narration sentences"}
             return
@@ -783,21 +782,26 @@ class KnowledgeDemoSkill(Skill):
         # 设计 §5.5：渲染/合成整体失败 → 回退 slides 并记 notes（审查
         # Important-2 补实现；"已渲染帧可用则续"不实现——逐帧渲染无恢复点，
         # 成本高收益低，整体回退已是可用降级）
-        boxes = layout_stations(
-            [s["kind"] for s in stations], width * 2, height * 2
-        )
+        boxes = layout_stations([s["kind"] for s in stations], width * 2, height * 2)
         tl = compile_timeline(
-            scene, boxes, starts, offs, total,
-            grow_dur=grow_dur, move_dur=move_dur,
+            scene,
+            boxes,
+            starts,
+            offs,
+            total,
+            grow_dur=grow_dur,
+            move_dur=move_dur,
         )
-        html = build_scene_html(
-            scene, boxes, tl, theme, viewport_w=width, viewport_h=height
-        )
+        html = build_scene_html(scene, boxes, tl, theme, viewport_w=width, viewport_h=height)
         canvas = work_dir / "canvas.mp4"
         try:
             await render_canvas_video(
-                html, tl["total"], canvas, work_dir / "frames",
-                width=width, height=height,
+                html,
+                tl["total"],
+                canvas,
+                work_dir / "frames",
+                width=width,
+                height=height,
             )
             yield {
                 "event": "canvas_rendered",
@@ -817,9 +821,7 @@ class KnowledgeDemoSkill(Skill):
                 try:
                     gaps = {
                         int(k): float(v)
-                        for k, v in dict(json.loads(
-                            gap_file.read_text(encoding="utf-8")
-                        )).items()
+                        for k, v in dict(json.loads(gap_file.read_text(encoding="utf-8"))).items()
                     }
                 except (TypeError, ValueError):
                     gaps = {}
@@ -830,9 +832,7 @@ class KnowledgeDemoSkill(Skill):
                     if f.is_file():
                         parts.append(f)
                     if i in gaps:
-                        sil = await _make_silence_mp3(
-                            tts_dir / f"sil_{i:03d}.mp3", gaps[i], f
-                        )
+                        sil = await _make_silence_mp3(tts_dir / f"sil_{i:03d}.mp3", gaps[i], f)
                         if sil is not None:
                             parts.append(sil)
             if not parts:
@@ -842,9 +842,7 @@ class KnowledgeDemoSkill(Skill):
             # 重编码时长精确。slides 仍走 copy 版，零波及。
             await _concat_audio_reencoded(parts, narration)
             out_path = scope_dir / "whiteboard.mp4"
-            await compose_whiteboard_video(
-                canvas, narration, plan_whiteboard_sfx(tl), out_path
-            )
+            await compose_whiteboard_video(canvas, narration, plan_whiteboard_sfx(tl), out_path)
         except Exception as e:  # noqa: BLE001 — 设计 §5.5 整体失败回退 slides
             degradation.append(f"whiteboard 渲染失败 → 回退 slides：{e}")
             yield {
@@ -855,8 +853,7 @@ class KnowledgeDemoSkill(Skill):
             buf: list[dict[str, Any]] = []
             async for chunk in self._execute_slides(parsed, user_id, workflow_id):
                 buf.append(chunk)
-            if (buf and isinstance(buf[-1], dict)
-                    and buf[-1].get("success") is True):
+            if buf and isinstance(buf[-1], dict) and buf[-1].get("success") is True:
                 last = buf[-1]
                 deg = list(last.get("degradation") or [])
                 deg.extend(degradation)
@@ -911,12 +908,19 @@ async def _concat_audio(parts: list[Path], out_path: Path) -> None:
         shutil.copyfile(parts[0], out_path)
         return
     list_file = out_path.parent / "concat.txt"
-    list_file.write_text(
-        "".join(f"file '{p.as_posix()}'\n" for p in parts), encoding="utf-8"
-    )
+    list_file.write_text("".join(f"file '{p.as_posix()}'\n" for p in parts), encoding="utf-8")
     cmd = [
-        "ffmpeg", "-y", "-f", "concat", "-safe", "0",
-        "-i", str(list_file), "-c", "copy", str(out_path),
+        "ffmpeg",
+        "-y",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        str(list_file),
+        "-c",
+        "copy",
+        str(out_path),
     ]
     await _run_ffmpeg(cmd)
 
@@ -943,14 +947,24 @@ async def _concat_audio_reencoded(parts: list[Path], out_path: Path) -> None:
         return
     rate, layout = await _probe_audio_profile(parts[0])
     list_file = out_path.parent / "concat.txt"
-    list_file.write_text(
-        "".join(f"file '{p.as_posix()}'\n" for p in parts), encoding="utf-8"
-    )
+    list_file.write_text("".join(f"file '{p.as_posix()}'\n" for p in parts), encoding="utf-8")
     cmd = [
-        "ffmpeg", "-y", "-f", "concat", "-safe", "0",
-        "-i", str(list_file),
-        "-c:a", "libmp3lame", "-b:a", "48k",
-        "-ar", str(rate), "-ac", str(1 if layout == "mono" else 2),
+        "ffmpeg",
+        "-y",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        str(list_file),
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "48k",
+        "-ar",
+        str(rate),
+        "-ac",
+        str(1 if layout == "mono" else 2),
         str(out_path),
     ]
     await _run_ffmpeg(cmd)
@@ -989,9 +1003,16 @@ async def _probe_audio_profile(ref: Path) -> tuple[int, str]:
         pass
 
     cmd = [
-        "ffprobe", "-v", "error", "-select_streams", "a:0",
-        "-show_entries", "stream=sample_rate,channel_layout",
-        "-of", "default=nw=1", str(ref),
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "a:0",
+        "-show_entries",
+        "stream=sample_rate,channel_layout",
+        "-of",
+        "default=nw=1",
+        str(ref),
     ]
     rate, layout = 0, ""
     try:
@@ -1003,9 +1024,7 @@ async def _probe_audio_profile(ref: Path) -> tuple[int, str]:
             )
             stdout, _ = await process.communicate()
         except (NotImplementedError, OSError):
-            result = await asyncio.to_thread(
-                subprocess.run, cmd, capture_output=True
-            )
+            result = await asyncio.to_thread(subprocess.run, cmd, capture_output=True)
             stdout = result.stdout
         for line in stdout.decode().splitlines():
             key, _, val = line.strip().partition("=")
@@ -1032,9 +1051,15 @@ async def _make_silence_mp3(path: Path, seconds: float, ref: Path) -> Path | Non
     path.parent.mkdir(parents=True, exist_ok=True)
     await _run_ffmpeg(
         [
-            "ffmpeg", "-y", "-f", "lavfi",
-            "-i", f"anullsrc=r={rate}:cl={layout}",
-            "-t", f"{seconds:.3f}", str(path),
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"anullsrc=r={rate}:cl={layout}",
+            "-t",
+            f"{seconds:.3f}",
+            str(path),
         ]
     )
     return path

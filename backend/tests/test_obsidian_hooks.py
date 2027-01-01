@@ -68,9 +68,7 @@ async def test_record_publication_survives_obsidian_failure(session_factory, mon
 
         record = (
             await db.execute(
-                select(PublishedContentPerformance).where(
-                    PublishedContentPerformance.id == perf_id
-                )
+                select(PublishedContentPerformance).where(PublishedContentPerformance.id == perf_id)
             )
         ).scalar_one()
         assert record.title == "hook test"

@@ -323,8 +323,7 @@ def export_project(ws: dict, tl: dict) -> dict:
         json.dumps(tl, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     skipped = [
-        bid for bid in export_order(tl)
-        if not (Path(ws["beats"]) / f"beat_{bid}.mp4").is_file()
+        bid for bid in export_order(tl) if not (Path(ws["beats"]) / f"beat_{bid}.mp4").is_file()
     ]
     final = concat_beats(ws, tl, vdir / "final.mp4")
     return {

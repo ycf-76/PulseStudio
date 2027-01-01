@@ -72,9 +72,7 @@ async def test_did_you_mean_prefers_pool_and_truncates_description(monkeypatch):
     )
     token = current_skill_pool.set([_LongDescSkill()])
     try:
-        result = await SkillCallPrimitive().execute(
-            skill="xhs_report", arguments={}, _user_id="u1"
-        )
+        result = await SkillCallPrimitive().execute(skill="xhs_report", arguments={}, _user_id="u1")
     finally:
         current_skill_pool.reset(token)
 
@@ -105,9 +103,7 @@ async def test_did_you_mean_at_most_five_items(monkeypatch):
     monkeypatch.setattr(SkillRegistry, "iter_skill_classes", lambda self, user_id="": [])
     token = current_skill_pool.set(skills)
     try:
-        result = await SkillCallPrimitive().execute(
-            skill="report", arguments={}, _user_id="u1"
-        )
+        result = await SkillCallPrimitive().execute(skill="report", arguments={}, _user_id="u1")
     finally:
         current_skill_pool.reset(token)
 

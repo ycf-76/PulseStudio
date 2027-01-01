@@ -65,7 +65,9 @@ def parse_judge_response(text: str) -> JudgeVerdict:
         return JudgeVerdict(score=None, comment=f"parse_error: {text[:100]}")
     raw_score = data.get("score")
     if not isinstance(raw_score, (int, float)) or isinstance(raw_score, bool):
-        return JudgeVerdict(score=None, comment=f"parse_error: score missing/invalid in {text[:100]}")
+        return JudgeVerdict(
+            score=None, comment=f"parse_error: score missing/invalid in {text[:100]}"
+        )
     score = max(0.0, min(10.0, float(raw_score)))
     comment = str(data.get("comment", ""))
     return JudgeVerdict(score=score, comment=comment)
@@ -81,13 +83,17 @@ def _summarize_output(trace: RunTrace) -> str:
     return text[:MAX_OUTPUT_SNIPPET]
 
 
-async def judge_run(seed: Seed, trace: RunTrace, judge_model: str = "deepseek-chat") -> JudgeVerdict:
+async def judge_run(
+    seed: Seed, trace: RunTrace, judge_model: str = "deepseek-chat"
+) -> JudgeVerdict:
     """调用 judge 模型对单次运行打分。LLM 不可用或异常时降级，不抛异常。"""
     from app.engine.factory import get_deepseek_llm
 
     llm = get_deepseek_llm(model=judge_model)
     if llm is None:
-        return JudgeVerdict(score=None, comment="judge_error: LLM unavailable (no key or circuit open)")
+        return JudgeVerdict(
+            score=None, comment="judge_error: LLM unavailable (no key or circuit open)"
+        )
 
     user_content = (
         f"用户诉求: {seed.user_message}\n"

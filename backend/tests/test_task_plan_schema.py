@@ -32,7 +32,9 @@ async def test_create_plan_persists_work_id_and_platform():
         await TaskPlanService(db).create_plan(
             user_id="u1",
             intent_text="x",
-            items=[{"day_index": 1, "topic": "t", "work_id": "artifact:ca_1", "platform": "douyin"}],
+            items=[
+                {"day_index": 1, "topic": "t", "work_id": "artifact:ca_1", "platform": "douyin"}
+            ],
         )
         item = (await db.execute(TaskItem.__table__.select())).first()
         assert item.work_id == "artifact:ca_1"

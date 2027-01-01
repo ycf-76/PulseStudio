@@ -1,22 +1,23 @@
 # -*- coding: utf-8 -*-
 """诊断 Skills 注入截断问题：实测目录构建各环节的实际尺寸与截断发生点。"""
+
 import asyncio
-import sys
 import io
+import sys
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
 from app.agents.registry import ALWAYS_LOAD_SKILLS
 from app.core.skill_registry import SkillRegistry, ensure_builtin_skills_registered
+from app.engine.reactor.primitives import FindSkillsPrimitive
 from app.engine.reactor.prompt import (
+    _DESC_MAX_CHARS,
+    _REQUIRED_MAX_CHARS,
+    _render_required_params,
     build_skill_catalog,
     build_skill_catalog_section,
     get_reactor_system_prompt,
-    _render_required_params,
-    _DESC_MAX_CHARS,
-    _REQUIRED_MAX_CHARS,
 )
-from app.engine.reactor.primitives import FindSkillsPrimitive
 from app.tools.skill_router import SkillRouter
 
 # 渐进式披露 L2 检索探针：验证典型意图能通过 find_skills 命中技能。
@@ -32,8 +33,7 @@ async def _probe_find_skills(skills):
             print(f"  - 「{query}」：未命中")
             continue
         top = "、".join(
-            f"{item.get('name')}({item.get('source')}, {item.get('score')})"
-            for item in matched[:3]
+            f"{item.get('name')}({item.get('source')}, {item.get('score')})" for item in matched[:3]
         )
         print(f"  - 「{query}」：{len(matched)} 条，Top3: {top}")
 
@@ -100,16 +100,16 @@ def main():
     sp_routed = get_reactor_system_prompt(
         skills=routing.selected_skills, core_skill_names=list(ALWAYS_LOAD_SKILLS)
     )
-    print(f"[9] 完整 system prompt(路由后) 字符数: {len(sp_routed)} ≈ {len(sp_routed)//2} tokens(粗估)")
+    print(
+        f"[9] 完整 system prompt(路由后) 字符数: {len(sp_routed)} ≈ {len(sp_routed)//2} tokens(粗估)"
+    )
 
     # --- find_skills 检索探针（渐进式披露 L2）---
     print("\n[10] find_skills 命中结果:")
     asyncio.run(_probe_find_skills(skills))
 
     # --- 对照: 全量 ---
-    sp_full = get_reactor_system_prompt(
-        skills=skills, core_skill_names=list(ALWAYS_LOAD_SKILLS)
-    )
+    sp_full = get_reactor_system_prompt(skills=skills, core_skill_names=list(ALWAYS_LOAD_SKILLS))
     print(f"[11] 完整 system prompt(全量) 字符数: {len(sp_full)} ≈ {len(sp_full)//2} tokens(粗估)")
 
     # --- usage_hint 最长 top5 ---

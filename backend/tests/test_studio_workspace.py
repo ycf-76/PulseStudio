@@ -236,7 +236,12 @@ def test_workspace_beats_exports_and_params_order(tmp_path):
     }
     # 合法：params 全局/beat 层 dict，order 唯一且命中 beat id（乱序合法——纯导出顺序）
     assert validate_timeline({**base, "params": {"accent": "#3366ff"}, "order": ["b2", "b1"]}) == []
-    assert validate_timeline({**base, "beats": [{**base["beats"][0], "params": {"k": 1}}, base["beats"][1]]}) == []
+    assert (
+        validate_timeline(
+            {**base, "beats": [{**base["beats"][0], "params": {"k": 1}}, base["beats"][1]]}
+        )
+        == []
+    )
     # 缺省放行（存量项目不受影响）
     assert validate_timeline(base) == []
     # 类型错 / order 重复 / order 未知 id / beat.params 非 dict

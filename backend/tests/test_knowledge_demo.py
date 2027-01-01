@@ -4,8 +4,9 @@
 与可 mock 的 TTS 降级链（Review Focus 3/5）。
 """
 
-import pytest
 from pathlib import Path  # noqa: F401 — fake_synth/断言使用
+
+import pytest
 
 from capabilities.video.skills.knowledge_demo import (
     aggregate_page_durations,
@@ -33,8 +34,13 @@ def test_apply_say_at_resolves_t0():
         [
             {"name": "bg", "t0": 0, "dur": 0, "y0": 0, "png": "bg.png"},
             {
-                "name": "chart", "t0": 0.45, "dur": 1.2, "y0": 0,
-                "png": "c.png", "type": "wipe-v", "say_at": 1,
+                "name": "chart",
+                "t0": 0.45,
+                "dur": 1.2,
+                "y0": 0,
+                "png": "c.png",
+                "type": "wipe-v",
+                "say_at": 1,
             },
         ]
     ]
@@ -48,8 +54,17 @@ def test_apply_say_at_resolves_t0():
 def test_apply_say_at_clamps_short_page():
     """say_at 句起点 3.5 + dur 1.2 > 页 4.0 → clamp 到 2.8 完整入场。"""
     layers = [
-        [{"name": "bar", "t0": 0.45, "dur": 1.2, "y0": 0, "png": "b.png",
-          "type": "wipe-v", "say_at": 1}]
+        [
+            {
+                "name": "bar",
+                "t0": 0.45,
+                "dur": 1.2,
+                "y0": 0,
+                "png": "b.png",
+                "type": "wipe-v",
+                "say_at": 1,
+            }
+        ]
     ]
     out = apply_say_at(layers, [[0.0, 3.5]], [4.0])
     assert out[0][0]["t0"] == pytest.approx(2.8)
@@ -71,9 +86,7 @@ async def test_sentence_tts_failure_degrades(tmp_path, monkeypatch):
         return 1.5
 
     monkeypatch.setattr(kd, "_probe_sentence_duration", fake_probe)
-    durs, notes = await kd.synthesize_sentences(
-        ["好句一", "坏句", "好句二"], tmp_path, voice="x"
-    )
+    durs, notes = await kd.synthesize_sentences(["好句一", "坏句", "好句二"], tmp_path, voice="x")
     assert len(durs) == 3
     assert durs[1] == 0.0
     assert notes and "坏句" in notes[0]
@@ -142,17 +155,22 @@ async def test_wire_components_failure_falls_back(tmp_path, monkeypatch):
         raise RuntimeError("ffmpeg down")
 
     monkeypatch.setattr(comp, "render_component_clip", boom)
-    slides = [{"title": "T", "bullets": [],
-               "blocks": {"chart": {"kind": "line", "anim": "component",
-                                     "data": [{"label": "x", "value": 1}]}}}]
-    layers = [[
-        {"name": "bg", "t0": 0, "dur": 0, "y0": 0, "png": "bg.png"},
-        {"name": "chart", "t0": 0.45, "dur": 1.2, "y0": 0, "x": 0,
-         "type": "component"},
-    ]]
-    notes = await kd._wire_components(
-        slides, layers, tmp_path, 1920, 1080
-    )
+    slides = [
+        {
+            "title": "T",
+            "bullets": [],
+            "blocks": {
+                "chart": {"kind": "line", "anim": "component", "data": [{"label": "x", "value": 1}]}
+            },
+        }
+    ]
+    layers = [
+        [
+            {"name": "bg", "t0": 0, "dur": 0, "y0": 0, "png": "bg.png"},
+            {"name": "chart", "t0": 0.45, "dur": 1.2, "y0": 0, "x": 0, "type": "component"},
+        ]
+    ]
+    notes = await kd._wire_components(slides, layers, tmp_path, 1920, 1080)
     assert notes
     assert layers[0][1]["type"] != "component"
     assert layers[0][1]["type"] in ("wipe-h", "wipe-v", "enter")
@@ -165,7 +183,7 @@ def test_apply_sentence_gaps():
     durs = [1.0, 2.0, 3.0]
     assert apply_sentence_gaps(durs, 0.35) == [1.35, 2.35, 3.0]  # 末句豁免
     assert apply_sentence_gaps([1.0, 0.0], 0.35) == [1.35, 0.0]  # 失败句豁免
-    assert apply_sentence_gaps(durs, 0) == durs                   # slides 路径
+    assert apply_sentence_gaps(durs, 0) == durs  # slides 路径
 
 
 def test_apply_sentence_gaps_pure():
@@ -199,9 +217,7 @@ async def test_synthesize_sentences_writes_gap(tmp_path, monkeypatch):
     )
     assert durs == [1.35, 0.0, 1.0]  # 失败句豁免、末句豁免
     assert notes and "坏句" in notes[0]
-    assert json.loads((tmp_path / "gaps.json").read_text(encoding="utf-8")) == {
-        "0": 0.35
-    }
+    assert json.loads((tmp_path / "gaps.json").read_text(encoding="utf-8")) == {"0": 0.35}
 
 
 @pytest.mark.asyncio
@@ -239,9 +255,7 @@ async def test_synthesize_sentence_passes_rate_pitch(tmp_path, monkeypatch):
         return Path(kw["output_path"])
 
     monkeypatch.setattr(tts_edge, "synthesize", fake_synth)
-    await kd._synthesize_sentence(
-        "句", tmp_path / "a.mp3", "x", rate="-8%", pitch="+10Hz"
-    )
+    await kd._synthesize_sentence("句", tmp_path / "a.mp3", "x", rate="-8%", pitch="+10Hz")
     assert captured["text"] == "句" and captured["voice"] == "x"
     assert captured["rate"] == "-8%" and captured["pitch"] == "+10Hz"
 
@@ -270,6 +284,7 @@ async def test_make_silence_mp3_aligns_ref(tmp_path):
     import subprocess
 
     import av
+
     from capabilities.video.adapters.html_to_video import resolve_ffmpeg
     from capabilities.video.skills import knowledge_demo as kd
 
@@ -280,10 +295,21 @@ async def test_make_silence_mp3_aligns_ref(tmp_path):
 
     def _gen():
         subprocess.run(
-            [exe, "-y", "-f", "lavfi", "-i",
-             "sine=frequency=440:sample_rate=16000", "-ac", "1",
-             "-t", "0.5", str(ref)],
-            capture_output=True, check=True,
+            [
+                exe,
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=16000",
+                "-ac",
+                "1",
+                "-t",
+                "0.5",
+                str(ref),
+            ],
+            capture_output=True,
+            check=True,
         )
 
     await asyncio.to_thread(_gen)

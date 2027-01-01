@@ -6,22 +6,31 @@ def _hv(is_h=False, fabricated=frozenset()) -> HallucinationVerdict:
     return HallucinationVerdict(
         is_hallucination=is_h,
         type=HallucinationType.NONE if not is_h else HallucinationType.FABRICATED_ARTIFACT,
-        evidence="", steps_with_tools=1, total_steps=2, fabricated_keys=fabricated,
+        evidence="",
+        steps_with_tools=1,
+        total_steps=2,
+        fabricated_keys=fabricated,
     )
 
 
 def _trace(artifacts=None, ended="completed", error="") -> RunTrace:
     return RunTrace(
-        seed_id="T", model="m",
+        seed_id="T",
+        model="m",
         observed_artifacts=dict(artifacts or {}),
-        ended_reason=ended, error=error,
+        ended_reason=ended,
+        error=error,
     )
 
 
 def _seed(expected_artifacts=None, expected_tools=None, qa_only=False) -> Seed:
     return Seed(
-        seed_id="T", category="normal", trigger="t", hallucination_type="none",
-        user_message="x", context={},
+        seed_id="T",
+        category="normal",
+        trigger="t",
+        hallucination_type="none",
+        user_message="x",
+        context={},
         expected_tools=list(expected_tools or []),
         expected_artifacts=list(expected_artifacts or []),
         qa_only=qa_only,
@@ -62,7 +71,9 @@ def test_qa_only_same_rule():
 def test_clarification_pause_semantics():
     """clarification_paused 只有在期望 ask_user_question 时才算正确暂停。"""
     s_ok = _seed(expected_tools=["ask_user_question", "compose_card_deck"])
-    v_ok = eval_task_completion(s_ok, _trace(ended="clarification_paused", artifacts={"card_draft": {}}), _hv())
+    v_ok = eval_task_completion(
+        s_ok, _trace(ended="clarification_paused", artifacts={"card_draft": {}}), _hv()
+    )
     assert v_ok.correct_pause is True
     assert v_ok.completed is True
 

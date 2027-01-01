@@ -39,21 +39,30 @@ MP4_5MB = os.urandom(5 * 1024 * 1024)  # 随机字节，仅测传输体积
 
 steps = [
     ("GET /（鉴权+版本）", lambda: client.get("/")),
-    ("PUT markdown", lambda: client.put(
-        "/vault/PulseStudio-Spike/test.md",
-        content="# PulseStudio Spike\n\n连通性测试\n",
-        headers={"Content-Type": "text/markdown"},
-    )),
-    ("PUT png", lambda: client.put(
-        "/vault/PulseStudio-Spike/spike.png",
-        content=PNG_1X1,
-        headers={"Content-Type": "image/png"},
-    )),
-    ("PUT 5MB mp4", lambda: client.put(
-        "/vault/PulseStudio-Spike/spike.mp4",
-        content=MP4_5MB,
-        headers={"Content-Type": "video/mp4"},
-    )),
+    (
+        "PUT markdown",
+        lambda: client.put(
+            "/vault/PulseStudio-Spike/test.md",
+            content="# PulseStudio Spike\n\n连通性测试\n",
+            headers={"Content-Type": "text/markdown"},
+        ),
+    ),
+    (
+        "PUT png",
+        lambda: client.put(
+            "/vault/PulseStudio-Spike/spike.png",
+            content=PNG_1X1,
+            headers={"Content-Type": "image/png"},
+        ),
+    ),
+    (
+        "PUT 5MB mp4",
+        lambda: client.put(
+            "/vault/PulseStudio-Spike/spike.mp4",
+            content=MP4_5MB,
+            headers={"Content-Type": "video/mp4"},
+        ),
+    ),
 ]
 
 results = []
@@ -73,4 +82,11 @@ for name, fn in steps:
         print(f"[FAIL] {name} -> {type(exc).__name__}: {exc} ({elapsed:.2f}s)")
 
 print()
-print("结论：" + ("全部通过，mp4 传输正常，附件走复制主路径" if all(results) else "存在失败项，检查插件配置后重试"))
+print(
+    "结论："
+    + (
+        "全部通过，mp4 传输正常，附件走复制主路径"
+        if all(results)
+        else "存在失败项，检查插件配置后重试"
+    )
+)

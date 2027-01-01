@@ -456,9 +456,7 @@ class ChatAgent:
                             session_id, db=db
                         )
                     except Exception as _meta_err:
-                        logger.debug(
-                            f"[ChatAgent] summary meta load skipped: {_meta_err}"
-                        )
+                        logger.debug(f"[ChatAgent] summary meta load skipped: {_meta_err}")
                     _summary_cursor = (summary_meta or {}).get("summarized_until_id")
                     if isinstance(_summary_cursor, str) and _summary_cursor:
                         all_messages = await chat_session.list_messages(

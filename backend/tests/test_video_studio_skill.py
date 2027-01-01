@@ -78,7 +78,9 @@ def _install_stubs(monkeypatch, review_result=None):
     def fake_transcribe(audio_path, model_size="small", language=None):
         return [TranscribeSegment(text="你好世界", start=0.0, end=1.0, words=[])]
 
-    def fake_render(scene_html, frames_dir, duration, fps, width, height, audio_path, out_video, *args, **kw):
+    def fake_render(
+        scene_html, frames_dir, duration, fps, width, height, audio_path, out_video, *args, **kw
+    ):
         Path(out_video).write_bytes(b"fake mp4")
         return SimpleNamespace(count=8, fps=float(fps), elapsed=0.1)
 

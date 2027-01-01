@@ -31,7 +31,9 @@ async def test_publish_work_skill_registered_and_executes(monkeypatch):
     class _Ctx:
         user_id = "u1"
 
-    res = await cls().execute({"platform": "xiaohongshu", "artifact_id": "ca_1", "_context": _Ctx()})
+    res = await cls().execute(
+        {"platform": "xiaohongshu", "artifact_id": "ca_1", "_context": _Ctx()}
+    )
     assert res["status"] == "awaiting_manual"
     assert captured["user_id"] == "u1" and captured["artifact_id"] == "ca_1"
     assert captured["source"] == "chat" and captured["auto_submit"] is False

@@ -18,9 +18,7 @@ PAGE = [{"name": "bg", "t0": 0.0, "dur": 0.0, "y0": 0, "png": "bg.png"}]
 
 
 def _cmd(layers, dur=4.0):
-    cmd, meta = _build_layers_cmd(
-        [layers], "out.mp4", [dur], width=1920, height=1080
-    )
+    cmd, meta = _build_layers_cmd([layers], "out.mp4", [dur], width=1920, height=1080)
     return " ".join(cmd), cmd, meta
 
 
@@ -42,8 +40,13 @@ def test_old_layer_dict_byte_identical():
 
 def test_wipe_h_crop_expression():
     ly = {
-        "name": "chart", "t0": 1.0, "dur": 1.5, "y0": 0, "x": 100,
-        "png": "chart.png", "type": "wipe-h",
+        "name": "chart",
+        "t0": 1.0,
+        "dur": 1.5,
+        "y0": 0,
+        "x": 100,
+        "png": "chart.png",
+        "type": "wipe-h",
     }
     s, _c, _m = _cmd(PAGE + [ly])
     # 水平揭示：mask 宽度随 t 生长（scale eval=frame + alphamerge，
@@ -54,8 +57,12 @@ def test_wipe_h_crop_expression():
 
 def test_wipe_v_crop_expression():
     ly = {
-        "name": "bar", "t0": 0.8, "dur": 1.2, "y0": 0,
-        "png": "bar.png", "type": "wipe-v",
+        "name": "bar",
+        "t0": 0.8,
+        "dur": 1.2,
+        "y0": 0,
+        "png": "bar.png",
+        "type": "wipe-v",
     }
     s, _c, _m = _cmd(PAGE + [ly])
     # 垂直揭示：mask 高度随 t 生长，overlay y 锚底（自底向上）
@@ -81,20 +88,27 @@ def test_enter_x_anchor():
 
 def test_count_layer_uses_image2_input():
     ly = {
-        "name": "num", "t0": 0.5, "dur": 1.5, "y0": 0, "x": 40,
-        "type": "count", "frames_dir": "num_frames",
+        "name": "num",
+        "t0": 0.5,
+        "dur": 1.5,
+        "y0": 0,
+        "x": 40,
+        "type": "count",
+        "frames_dir": "num_frames",
     }
     cmd, s = _cmd_layers(PAGE + [ly])
-    assert "-framerate" in cmd and any(
-        "num_frames/f_%04d.png" in a for a in cmd
-    )
+    assert "-framerate" in cmd and any("num_frames/f_%04d.png" in a for a in cmd)
     assert "overlay=40:" in s
 
 
 def test_component_layer_uses_clip_input():
     ly = {
-        "name": "curve", "t0": 0.6, "dur": 2.0, "y0": 0,
-        "type": "component", "clip": "curve.mp4",
+        "name": "curve",
+        "t0": 0.6,
+        "dur": 2.0,
+        "y0": 0,
+        "type": "component",
+        "clip": "curve.mp4",
     }
     cmd, s = _cmd_layers(PAGE + [ly])
     assert any("curve.mp4" in a for a in cmd)

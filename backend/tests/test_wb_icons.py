@@ -4,13 +4,16 @@ import re
 
 from capabilities.video.services.wb_icons import ICONS, resolve_icon
 
+
 def test_icon_library_size():
     assert len(ICONS) >= 30
+
 
 def test_resolve_icon_known_and_unknown():
     assert resolve_icon("bulb") is not None
     assert resolve_icon("不存在") is None
     assert resolve_icon("") is None
+
 
 def test_icon_paths_are_svg_d_strings():
     # d 串冒烟：以 M 开头、含绘图指令、无尖括号（是 path 数据不是元素）
@@ -55,6 +58,5 @@ def test_no_closed_subpaths_and_gap_at_least_03():
         for start, end in _iter_subpath_endpoints(d):
             gap = math.dist(start, end)
             assert gap >= 0.3 - 1e-9, (
-                f"icon {name!r} 子路径缺口 {gap:.3f} < 0.3 "
-                f"(start={start}, end={end})"
+                f"icon {name!r} 子路径缺口 {gap:.3f} < 0.3 " f"(start={start}, end={end})"
             )

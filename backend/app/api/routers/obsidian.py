@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from app.api.deps import get_current_user
+from app.db.models import ObsidianUserConfig
 from app.db.session import get_db
 from app.services import obsidian_sync
 from app.services.obsidian_client import ObsidianClient, ObsidianError

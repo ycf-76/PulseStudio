@@ -14,7 +14,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
 from app.crypto.token_crypto import TokenCrypto
-from app.db.models import ObsidianSyncRecord, ObsidianUserConfig, PublishedContentPerformance, TopicPoolItem
+from app.db.models import (
+    ObsidianSyncRecord,
+    ObsidianUserConfig,
+    PublishedContentPerformance,
+    TopicPoolItem,
+)
 from app.db.session import Base
 from app.services import obsidian_sync
 from app.services.obsidian_client import ObsidianError

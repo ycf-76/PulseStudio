@@ -69,9 +69,7 @@ def test_non_core_skill_listed_by_name_without_description():
 
 
 def test_usage_hint_preserved_for_non_core_skill():
-    catalog = build_skill_catalog(
-        [_FakeSkill("v1", "d", usage_hint="第一步先确认\n第二步再执行")]
-    )
+    catalog = build_skill_catalog([_FakeSkill("v1", "d", usage_hint="第一步先确认\n第二步再执行")])
     assert "第一步先确认" in catalog
     assert "第二步再执行" in catalog
 
@@ -171,9 +169,7 @@ def test_required_line_truncated_to_max_chars():
             "w": Field(description=long_desc),
         },
     )
-    catalog = build_skill_catalog(
-        [_FakeSkill("x", "d", schema=schema_cls)], core_skill_names=["x"]
-    )
+    catalog = build_skill_catalog([_FakeSkill("x", "d", schema=schema_cls)], core_skill_names=["x"])
     required_lines = [ln for ln in catalog.splitlines() if ln.strip().startswith("必填: ")]
     assert len(required_lines) == 1
     content = required_lines[0].strip()[len("必填: ") :]

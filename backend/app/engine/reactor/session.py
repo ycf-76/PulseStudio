@@ -2973,9 +2973,7 @@ class ReactorSession:
             logger.warning("[reactor] truncation would orphan observation, dropping it")
             tail = tail[1:]
 
-        tail_has_anchor = bool(anchor) and any(
-            anchor in str(m.get("content") or "") for m in tail
-        )
+        tail_has_anchor = bool(anchor) and any(anchor in str(m.get("content") or "") for m in tail)
         result = list(system_msgs)
         if anchor and not tail_has_anchor:
             # Cap the anchor so a giant guidance/work-context blob cannot

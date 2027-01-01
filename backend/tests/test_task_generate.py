@@ -129,7 +129,9 @@ async def test_generate_mode_persists_session_messages_and_returns_draft(monkeyp
     assert saved["ensured"][0] == item_id
     assert [m[0] for m in msgs] == ["user", "assistant"]
     call = _FakeAgent.calls[-1]["kwargs"]
-    assert call["user_id"] == "u1" and call["session_id"] == item_id and call["auto_approve"] is True
+    assert (
+        call["user_id"] == "u1" and call["session_id"] == item_id and call["auto_approve"] is True
+    )
     await engine.dispose()
 
 

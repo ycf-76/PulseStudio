@@ -167,13 +167,7 @@ async def build_schedule(
     today_iso = datetime.now(TZ_SH).date().isoformat()
     today = [e for d in days if d["date"] == today_iso for e in d["items"]]
     upcoming = sorted(
-        [
-            e
-            for d in days
-            if d["date"] > today_iso
-            for e in d["items"]
-            if e["kind"] == "scheduled"
-        ],
+        [e for d in days if d["date"] > today_iso for e in d["items"] if e["kind"] == "scheduled"],
         key=lambda e: (e["date"], e["time"], e["id"]),
     )
     return {"days": days, "today": today, "upcoming": upcoming}

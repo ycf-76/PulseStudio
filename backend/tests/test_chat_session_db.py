@@ -108,9 +108,7 @@ async def main():
             # 显式错开 created_at：SQLite 的 CURRENT_TIMESTAMP 只有秒级精度，
             # 同一事务写入的 user/assistant 会同秒，仅靠 id 无法保证插入顺序。
             _now = datetime.now(UTC)
-            m1 = ChatMessage(
-                session_id=s.id, role="user", content="你好", created_at=_now
-            )
+            m1 = ChatMessage(session_id=s.id, role="user", content="你好", created_at=_now)
             m2 = ChatMessage(
                 session_id=s.id,
                 role="assistant",

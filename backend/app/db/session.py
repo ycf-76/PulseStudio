@@ -27,6 +27,7 @@ is_mysql = _url.startswith("mysql")
 if is_sqlite or is_mysql:
     _pg.JSONB = sqlalchemy.JSON
 
+
 def install_sqlite_pragmas(async_engine) -> None:
     """SQLite 默认不执行外键约束，显式开启后才能让 ondelete=CASCADE 生效。"""
 

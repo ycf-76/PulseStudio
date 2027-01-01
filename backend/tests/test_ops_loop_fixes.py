@@ -350,10 +350,7 @@ async def test_create_plan_plan_time_roundtrips_through_schedule(monkeypatch):
         today_sh = datetime.now(TZ_SH).date()
         out = await ss.build_schedule("u1", today_sh, today_sh + timedelta(days=2))
         entries = {
-            e["topic"]: e
-            for d in out["days"]
-            for e in d["items"]
-            if e["kind"] == "scheduled"
+            e["topic"]: e for d in out["days"] for e in d["items"] if e["kind"] == "scheduled"
         }
         assert entries["九点"]["date"] == today_sh.isoformat()
         assert entries["九点"]["time"] == "09:00"

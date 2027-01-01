@@ -393,9 +393,7 @@ async def list_messages(
         if after_id:
             stmt = stmt.where(ChatMessage.id > after_id)
         if latest:
-            stmt = stmt.order_by(
-                desc(ChatMessage.created_at), desc(ChatMessage.id)
-            ).limit(limit)
+            stmt = stmt.order_by(desc(ChatMessage.created_at), desc(ChatMessage.id)).limit(limit)
             result = await db.scalars(stmt)
             messages = [_message_to_dict(m) for m in result.all()]
             messages.reverse()
