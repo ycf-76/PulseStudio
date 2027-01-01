@@ -1,4 +1,5 @@
 import type { ScheduleEntry } from '@/api/schedule'
+import type { TaskItemInfo } from '@/api/taskPlan'
 
 export interface MonthCell {
   date: string
@@ -45,4 +46,30 @@ const STATUS_META: Record<string, StatusMeta> = {
 export function statusMeta(entry: ScheduleEntry): StatusMeta {
   if (entry.kind === 'published') return STATUS_META.published
   return STATUS_META[entry.status || ''] || { label: entry.status || '未知', tone: 'idle' }
+}
+
+/** 把 schedule 的排期条目映射成 HomeView 现有 computed 可消费的 TaskItemInfo 形状 */
+export function toHomeTaskItem(entry: ScheduleEntry): TaskItemInfo | null {
+  if (entry.kind !== 'scheduled') return null
+  const awaiting = entry.status === 'awaiting_confirmation'
+  return {
+    id: entry.item_id || entry.id,
+    day_index: 0,
+    topic: entry.topic || '',
+    keyword: null,
+    plan_time: `${entry.date}T${entry.time}:00+08:00`,
+    status: (awaiting ? 'running' : (entry.status as TaskItemInfo['status'])),
+    retry_count: 0,
+    last_error: entry.error ? { reason: entry.error } : null,
+    workflow_id: null,
+    latest_run: {
+      id: entry.id,
+      status: awaiting ? 'awaiting_confirmation' : 'running',
+      workflow_id: null,
+      failure_reason: null,
+      detail: {},
+      created_at: null,
+      finished_at: null,
+    },
+  }
 }

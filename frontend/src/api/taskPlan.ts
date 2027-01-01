@@ -64,6 +64,8 @@ export interface TaskItemInfo {
   retry_count: number
   last_error: { reason?: string; at?: string } | null
   workflow_id: string | null
+  work_id?: string | null
+  platform?: string | null
   latest_run: TaskRunInfo | null
 }
 
@@ -77,11 +79,18 @@ export interface CreatePlanPayload {
   intent_text: string
   title: string
   account_id?: string | null
-  items: { day_index: number; topic: string; keyword?: string | null }[]
+  items: {
+    day_index: number
+    topic: string
+    keyword?: string | null
+    work_id?: string | null
+    platform?: string | null
+  }[]
   plan_config?: {
     daily_time?: string
     review_mode?: 'quality_gate' | 'auto' | 'manual'
     publish_strategy?: 'manual' | 'auto'
+    platform?: string
     [key: string]: any
   }
 }
@@ -137,5 +146,21 @@ export async function resumeTaskPlan(planId: string): Promise<{ id: string; stat
 /** 取消清单（未执行条目全部取消，不可恢复） */
 export async function cancelTaskPlan(planId: string): Promise<{ id: string; status: string }> {
   const res = await apiClient.post(`/task-plans/${planId}/cancel`)
+  return res.data
+}
+
+/** 处理待确认条目：approve 发布 / reject 按失败策略打回 / skip 跳过 */
+export async function confirmTaskPlanItem(
+  planId: string,
+  itemId: string,
+  action: 'approve' | 'reject' | 'skip',
+): Promise<TaskItemInfo> {
+  const res = await apiClient.post(`/task-plans/${planId}/items/${itemId}/confirm`, { action })
+  return res.data
+}
+
+/** 重试失败条目：重置为待执行 */
+export async function retryTaskPlanItem(planId: string, itemId: string): Promise<TaskItemInfo> {
+  const res = await apiClient.post(`/task-plans/${planId}/items/${itemId}/retry`)
   return res.data
 }

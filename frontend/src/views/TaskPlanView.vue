@@ -222,6 +222,36 @@
           </div>
         </div>
 
+        <div class="tp-form-grid">
+          <div class="tp-form-row">
+            <label class="tp-form-label">目标平台</label>
+            <select v-model="createForm.platform" class="tp-select">
+              <option value="xiaohongshu">小红书</option>
+              <option value="douyin">抖音</option>
+              <option value="bilibili">B站</option>
+              <option value="weibo">微博</option>
+              <option value="wechat_mp">公众号</option>
+              <option value="wechat">微信</option>
+              <option value="kuaishou">快手</option>
+              <option value="zhihu">知乎</option>
+            </select>
+          </div>
+          <div class="tp-form-row">
+            <label class="tp-form-label">内容来源</label>
+            <select v-model="createForm.contentSource" class="tp-select" @change="createForm.contentSource === 'work' && loadWorks()">
+              <option value="generate">自动生成图文</option>
+              <option value="work">选已有作品</option>
+            </select>
+          </div>
+        </div>
+        <div class="tp-form-row" v-if="createForm.contentSource === 'work'">
+          <label class="tp-form-label">选择作品</label>
+          <select v-model="createForm.workId" class="tp-select">
+            <option value="">{{ worksLoading ? '加载中...' : '请选择已有作品' }}</option>
+            <option v-for="w in myWorks" :key="w.value" :value="w.value">{{ w.label }}</option>
+          </select>
+        </div>
+
         <div class="tp-form-actions">
           <button class="tp-btn tp-btn-primary" @click="handleDecompose(false)" :disabled="decomposing || !createForm.intent.trim()">
             <Sparkles :size="14" :stroke-width="2" /> {{ decomposing ? '拆解中...' : 'AI 拆解' }}
@@ -334,8 +364,13 @@
                     <AlertTriangle :size="12" :stroke-width="2" /> {{ it.last_error.reason }}
                     <span v-if="it.retry_count > 0">（已重试 {{ it.retry_count }} 次）</span>
                   </div>
-                  <div class="tp-tl-sub tp-tl-confirm" v-if="it.latest_run?.status === 'awaiting_confirmation'">
-                    <Bell :size="12" :stroke-width="2" /> 已发飞书卡片等待确认（确认 / 打回 / 跳过）
+                  <div class="tp-tl-actions" v-if="it.latest_run?.status === 'awaiting_confirmation' || it.status === 'failed'">
+                    <template v-if="it.latest_run?.status === 'awaiting_confirmation'">
+                      <button class="tp-btn tp-btn-primary tp-btn-sm" :disabled="busyId === it.id" @click="onConfirmItem(it, 'approve')">确认</button>
+                      <button class="tp-btn tp-btn-sm" :disabled="busyId === it.id" @click="onConfirmItem(it, 'reject')">打回</button>
+                      <button class="tp-btn tp-btn-sm" :disabled="busyId === it.id" @click="onConfirmItem(it, 'skip')">跳过</button>
+                    </template>
+                    <button v-if="it.status === 'failed'" class="tp-btn tp-btn-sm" :disabled="busyId === it.id" @click="onRetryItem(it)">重试</button>
                   </div>
                 </div>
               </div>
@@ -374,8 +409,10 @@ import { useAccountStore } from '@/stores/account'
 import {
   listTaskPlans, getTaskPlanDetail, decomposeIntent, createTaskPlan,
   pauseTaskPlan, resumeTaskPlan, cancelTaskPlan,
-  type TaskPlanSummary, type TaskPlanDetail, type DecomposeResult,
+  confirmTaskPlanItem, retryTaskPlanItem,
+  type TaskPlanSummary, type TaskPlanDetail, type TaskItemInfo, type DecomposeResult,
 } from '@/api/taskPlan'
+import { listMyWorks } from '@/api/my_works'
 import { useConfirm } from '@/composables/useConfirm'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 
@@ -393,6 +430,9 @@ const preview = ref<DecomposeResult | null>(null)
 
 const detailVisible = ref(false)
 const detail = ref<TaskPlanDetail | null>(null)
+const busyId = ref('')
+const myWorks = ref<{ value: string; label: string }[]>([])
+const worksLoading = ref(false)
 
 const STATUS_FILTERS = [
   { key: 'all', label: '全部' },
@@ -418,6 +458,9 @@ const createForm = ref({
   accountId: '',
   reviewMode: 'quality_gate' as 'quality_gate' | 'auto' | 'manual',
   publishStrategy: 'manual' as 'manual' | 'auto',
+  platform: 'xiaohongshu',
+  contentSource: 'generate' as 'generate' | 'work',
+  workId: '',
 })
 
 // ---------- 计算属性 ----------
@@ -516,10 +559,23 @@ async function loadPlans() {
 }
 
 // ---------- 创建流 ----------
+async function loadWorks() {
+  if (myWorks.value.length || worksLoading.value) return
+  worksLoading.value = true
+  try {
+    const res = await listMyWorks({ page: 1, page_size: 50 })
+    myWorks.value = (res.items || []).map(w => ({ value: w.id, label: w.title || w.id }))
+  } catch (e) {
+    console.error('[TaskPlan] load works failed:', e)
+  } finally {
+    worksLoading.value = false
+  }
+}
 function openCreate() {
   createVisible.value = true
   preview.value = null
   if (!accountStore.accounts.length) accountStore.fetchAccounts()
+  if (createForm.value.contentSource === 'work') loadWorks()
 }
 function useExample(ex: { title: string; desc: string; intent: string }) {
   createForm.value.intent = ex.intent
@@ -547,6 +603,10 @@ async function handleDecompose(dryRun: boolean) {
 
 async function handleCreate() {
   if (!preview.value || !validPreview.value) return
+  if (createForm.value.contentSource === 'work' && !createForm.value.workId) {
+    alert('请先选择已有作品，或把内容来源改为自动生成')
+    return
+  }
   creating.value = true
   try {
     await createTaskPlan({
@@ -559,11 +619,14 @@ async function handleCreate() {
           day_index: i + 1,
           topic: it.topic.trim(),
           keyword: it.keyword?.trim() || null,
+          platform: createForm.value.platform,
+          work_id: createForm.value.contentSource === 'work' ? (createForm.value.workId || null) : null,
         })),
       plan_config: {
         daily_time: createForm.value.dailyTime,
         review_mode: createForm.value.reviewMode,
         publish_strategy: createForm.value.publishStrategy,
+        platform: createForm.value.platform,
       },
     })
     closeCreate()
@@ -630,6 +693,33 @@ async function refreshDetail() {
   try {
     detail.value = await getTaskPlanDetail(detail.value.id)
   } catch { /* 静默 */ }
+}
+
+async function onConfirmItem(it: TaskItemInfo, action: 'approve' | 'reject' | 'skip') {
+  if (!detail.value) return
+  busyId.value = it.id
+  try {
+    await confirmTaskPlanItem(detail.value.id, it.id, action)
+    await refreshDetail()
+    await loadPlans()
+  } catch (e: any) {
+    alert(e?.response?.data?.detail || e?.message || '操作失败')
+  } finally {
+    busyId.value = ''
+  }
+}
+async function onRetryItem(it: TaskItemInfo) {
+  if (!detail.value) return
+  busyId.value = it.id
+  try {
+    await retryTaskPlanItem(detail.value.id, it.id)
+    await refreshDetail()
+    await loadPlans()
+  } catch (e: any) {
+    alert(e?.response?.data?.detail || e?.message || '重试失败')
+  } finally {
+    busyId.value = ''
+  }
 }
 
 onMounted(() => {
@@ -865,6 +955,7 @@ onMounted(() => {
 .tp-tl-day { font-size: 13px; font-weight: 500; color: var(--rl-text-1); }
 .tp-tl-time { font-size: 12px; color: #9A9A9A; }
 .tp-item-status { font-size: 11px; padding: 1px 8px; border-radius: 999px; }
+.tp-tl-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
 .tp-item-pending { background: #F5F5F5; color: #4B4B4B; }
 .tp-item-running { background: #EFF6FF; color: #2563EB; }
 .tp-item-published { background: #EFF6FF; color: #2563EB; border: 1px solid #BFDBFE; }
