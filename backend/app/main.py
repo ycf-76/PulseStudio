@@ -1138,9 +1138,10 @@ app.include_router(feishu_docs.router)  # 飞书云文档网页组件鉴权（�
 app.include_router(reactor.router)  # Reactor mode API (ReAct loop + thin primitives)
 app.include_router(browser.router)  # Generic browser automation API (G4: domains + audit)
 app.include_router(browser.mcp_router)  # External MCP Server /api/mcp/browser (G4)
-from app.api.routers import task_plan
+from app.api.routers import schedule, task_plan
 
 app.include_router(task_plan.router)  # Task Plan API (多日定时发布)
+app.include_router(schedule.router)  # 内容日历聚合 API
 
 app.include_router(creative_artifact.router)  # CreativeArtifact API (统一创作对象)
 app.include_router(quality_gate.router)  # 共享质量门禁 API (P1-3)
