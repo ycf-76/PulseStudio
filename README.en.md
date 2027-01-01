@@ -3,6 +3,10 @@
 </p>
 
 <p align="center">
+  <img src="./assets/readme/pulse-badge.png" width="360" alt="PULSE 1.0">
+</p>
+
+<p align="center">
   <a href="README.md">简体中文</a> | <a href="README.en.md">English</a>
 </p>
 
