@@ -71,6 +71,15 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/calendar',
+    name: 'Calendar',
+    component: () => import('@/views/CalendarView.vue'),
+    meta: {
+      requiresAuth: true,
+      title: '内容日历'
+    }
+  },
+  {
     path: '/portfolio',
     name: 'Portfolio',
     component: () => import('@/views/PortfolioView.vue'),
